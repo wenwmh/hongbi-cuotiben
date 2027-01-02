@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"golang.org/x/text/unicode/norm"
 )
@@ -140,7 +141,7 @@ func (q *StoredQuestion) checkMedia(sanitize func(string) string, publishing, al
 		prefix := "第 " + label + " 题"
 		stem := strings.TrimSpace(b.StemLatex)
 		isPart := b != &q.StoredBody
-		if publishing && (stem == "" || stem == "第 "+b.No+" 题" || stem == "（Word 试卷内容）" || isPart && stem == b.No) {
+		if publishing && domainpolicy.IsPlaceholderStem(b.StemLatex, b.No) {
 			problems = append(problems, prefix+"缺少题干")
 		}
 		pending := b.pendingMedia()

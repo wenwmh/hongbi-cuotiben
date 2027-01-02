@@ -219,111 +219,6 @@ func (q *Queries) LockBatchesByIDs(ctx context.Context, dollar_1 []string) ([]Lo
 	return items, nil
 }
 
-const lockLinkedMistakes = `-- name: LockLinkedMistakes :many
-SELECT
-  m.id,
-  m.owner_id,
-  m.question_id,
-  m.paper_question_id,
-  m.question_result_id,
-  m.figure_image_key,
-  m.normalized_text,
-  m.embedding_space,
-  (m.embedding IS NOT NULL)::boolean AS has_embedding,
-  m.updated_at,
-  qr.question_id AS result_question_id,
-  (b.id IS NOT NULL)::boolean AS has_batch,
-  b.published AS batch_published,
-  b.show_answers AS batch_show_answers,
-  EXISTS (
-    SELECT 1 FROM memberships mb
-    WHERE mb.class_id = b.class_id AND mb.student_id = m.owner_id
-  )::boolean AS student_in_class,
-  EXISTS (
-    SELECT 1 FROM assignments a
-    WHERE a.batch_id = b.id
-  )::boolean AS has_assignment,
-  EXISTS (
-    SELECT 1 FROM assignments a
-    JOIN assignment_submissions asub ON asub.assignment_id = a.id
-    WHERE a.batch_id = b.id
-      AND asub.student_id = m.owner_id
-      AND asub.state = 'returned'
-      AND asub.submission_id = s.id
-  )::boolean AS assignment_returned
-FROM mistakes m
-LEFT JOIN question_results qr ON qr.id = m.question_result_id
-LEFT JOIN submissions s ON s.id = qr.submission_id
-LEFT JOIN batches b ON b.id = s.batch_id
-WHERE ($1::text <> '' AND m.question_id = $1)
-   OR (cardinality($2::text[]) > 0 AND m.paper_question_id = ANY($2::text[]))
-ORDER BY m.id COLLATE "C" ASC
-FOR UPDATE OF m
-`
-
-type LockLinkedMistakesParams struct {
-	Column1 string
-	Column2 []string
-}
-
-type LockLinkedMistakesRow struct {
-	ID                 string
-	OwnerID            string
-	QuestionID         *string
-	PaperQuestionID    *string
-	QuestionResultID   *string
-	FigureImageKey     *string
-	NormalizedText     string
-	EmbeddingSpace     string
-	HasEmbedding       bool
-	UpdatedAt          time.Time
-	ResultQuestionID   *string
-	HasBatch           bool
-	BatchPublished     *bool
-	BatchShowAnswers   *bool
-	StudentInClass     bool
-	HasAssignment      bool
-	AssignmentReturned bool
-}
-
-func (q *Queries) LockLinkedMistakes(ctx context.Context, arg LockLinkedMistakesParams) ([]LockLinkedMistakesRow, error) {
-	rows, err := q.db.Query(ctx, lockLinkedMistakes, arg.Column1, arg.Column2)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []LockLinkedMistakesRow{}
-	for rows.Next() {
-		var i LockLinkedMistakesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.OwnerID,
-			&i.QuestionID,
-			&i.PaperQuestionID,
-			&i.QuestionResultID,
-			&i.FigureImageKey,
-			&i.NormalizedText,
-			&i.EmbeddingSpace,
-			&i.HasEmbedding,
-			&i.UpdatedAt,
-			&i.ResultQuestionID,
-			&i.HasBatch,
-			&i.BatchPublished,
-			&i.BatchShowAnswers,
-			&i.StudentInClass,
-			&i.HasAssignment,
-			&i.AssignmentReturned,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockPaperByID = `-- name: LockPaperByID :one
 SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 FROM papers
@@ -455,7 +350,9 @@ SELECT
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
-  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at,
+  q.difficulty, q.assessment_source, q.reviewed_svg_hash,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.merge_diagnostics
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.id = ANY($1::text[])
@@ -498,6 +395,13 @@ type LockPaperQuestionsByIDsRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) LockPaperQuestionsByIDs(ctx context.Context, dollar_1 []string) ([]LockPaperQuestionsByIDsRow, error) {
@@ -544,6 +448,13 @@ func (q *Queries) LockPaperQuestionsByIDs(ctx context.Context, dollar_1 []string
 			&i.EmbeddingSpace,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Difficulty,
+			&i.AssessmentSource,
+			&i.ReviewedSvgHash,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.MergeDiagnostics,
 		); err != nil {
 			return nil, err
 		}
@@ -565,7 +476,9 @@ SELECT
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
-  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at,
+  q.difficulty, q.assessment_source, q.reviewed_svg_hash,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.merge_diagnostics
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.paper_id = $1
@@ -614,6 +527,13 @@ type LockPaperQuestionsByPaperRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) LockPaperQuestionsByPaper(ctx context.Context, arg LockPaperQuestionsByPaperParams) ([]LockPaperQuestionsByPaperRow, error) {
@@ -660,6 +580,13 @@ func (q *Queries) LockPaperQuestionsByPaper(ctx context.Context, arg LockPaperQu
 			&i.EmbeddingSpace,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Difficulty,
+			&i.AssessmentSource,
+			&i.ReviewedSvgHash,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.MergeDiagnostics,
 		); err != nil {
 			return nil, err
 		}
@@ -680,7 +607,9 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
   normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
+  embedding_space, created_at, updated_at,
+  difficulty, assessment_source, reviewed_svg_hash,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE id IN (
   SELECT pi.question_id FROM paper_items pi
@@ -727,6 +656,13 @@ type LockPaperReferencedQuestionsRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) LockPaperReferencedQuestions(ctx context.Context, arg LockPaperReferencedQuestionsParams) ([]LockPaperReferencedQuestionsRow, error) {
@@ -770,6 +706,13 @@ func (q *Queries) LockPaperReferencedQuestions(ctx context.Context, arg LockPape
 			&i.EmbeddingSpace,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Difficulty,
+			&i.AssessmentSource,
+			&i.ReviewedSvgHash,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.MergeDiagnostics,
 		); err != nil {
 			return nil, err
 		}
@@ -858,7 +801,9 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
   normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
+  embedding_space, created_at, updated_at,
+  difficulty, assessment_source, reviewed_svg_hash,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC
@@ -897,6 +842,13 @@ type LockQuestionsByIDsRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) LockQuestionsByIDs(ctx context.Context, dollar_1 []string) ([]LockQuestionsByIDsRow, error) {
@@ -940,6 +892,13 @@ func (q *Queries) LockQuestionsByIDs(ctx context.Context, dollar_1 []string) ([]
 			&i.EmbeddingSpace,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Difficulty,
+			&i.AssessmentSource,
+			&i.ReviewedSvgHash,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.MergeDiagnostics,
 		); err != nil {
 			return nil, err
 		}

@@ -4,21 +4,15 @@ import (
 	"bytes"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 )
 
-func extractRowPoolStatus(sourceKind string, pl plannedExtractRow, rowAnalysis string) string {
+func extractRowPoolStatus(sourceKind string, pl plannedExtractRow, rowAnalysis string, reviewedSvgHash *string) string {
 	row := pl.row
-	if figures.IsPlaceholderStem(row.StemLatex) ||
-		(strings.TrimSpace(row.No) != "" && strings.TrimSpace(row.StemLatex) == "第 "+strings.TrimSpace(row.No)+" 题") {
+	if domainpolicy.HasPlaceholderStem(row.StemLatex, row.No, pl.partsRaw) {
 		return "incomplete"
-	}
-	for _, p := range pl.nextParts {
-		if figures.IsPlaceholderPartStem(p.StemLatex, p.PartNo) {
-			return "incomplete"
-		}
 	}
 	if row.missingFigure() || extractRowHasFigureProblem(pl) {
 		return "incomplete"
@@ -26,10 +20,17 @@ func extractRowPoolStatus(sourceKind string, pl plannedExtractRow, rowAnalysis s
 	if sourceKind == "draft" || row.AnswerConflict {
 		return "candidate"
 	}
+	switch strings.ToLower(strings.TrimSpace(row.MathWitnessStatus)) {
+	case "unverified", "falsified":
+		return "candidate"
+	}
 	if row.AnswerSource != "official" && row.AnswerSource != "teacher" {
 		return "candidate"
 	}
-	if figures.FindUnresolvedAnalysisWarning(rowAnalysis, pl.nextParts) != "" {
+	if domainpolicy.HasUnresolvedWarning(rowAnalysis, pl.partsRaw) {
+		return "candidate"
+	}
+	if domainpolicy.PendingVectorReview(row.FigureKind, derefTrim(row.FigureSvg), reviewedSvgHash) {
 		return "candidate"
 	}
 	return "verified"

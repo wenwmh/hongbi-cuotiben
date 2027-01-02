@@ -176,61 +176,6 @@ func (q *Queries) TouchPaperUpdatedAt(ctx context.Context, arg TouchPaperUpdated
 	return err
 }
 
-const updateLinkedMistakeContent = `-- name: UpdateLinkedMistakeContent :exec
-UPDATE mistakes
-SET
-  question_id = $2,
-  stem_latex = $3,
-  analysis_latex = $4,
-  figure_svg = $5,
-  figure_image_key = $6,
-  figure_mode = $7,
-  normalized_text = $8,
-  embedding = CASE
-    WHEN $9::boolean THEN mistakes.embedding
-    ELSE NULLIF($10::text, '')::vector
-  END,
-  embedding_space = CASE
-    WHEN $9::boolean THEN mistakes.embedding_space
-    ELSE $11
-  END,
-  updated_at = $12
-WHERE id = $1
-`
-
-type UpdateLinkedMistakeContentParams struct {
-	ID             string
-	QuestionID     *string
-	StemLatex      string
-	AnalysisLatex  string
-	FigureSvg      *string
-	FigureImageKey *string
-	FigureMode     string
-	NormalizedText string
-	Column9        bool
-	Column10       string
-	EmbeddingSpace string
-	UpdatedAt      time.Time
-}
-
-func (q *Queries) UpdateLinkedMistakeContent(ctx context.Context, arg UpdateLinkedMistakeContentParams) error {
-	_, err := q.db.Exec(ctx, updateLinkedMistakeContent,
-		arg.ID,
-		arg.QuestionID,
-		arg.StemLatex,
-		arg.AnalysisLatex,
-		arg.FigureSvg,
-		arg.FigureImageKey,
-		arg.FigureMode,
-		arg.NormalizedText,
-		arg.Column9,
-		arg.Column10,
-		arg.EmbeddingSpace,
-		arg.UpdatedAt,
-	)
-	return err
-}
-
 const updatePaperForRun = `-- name: UpdatePaperForRun :one
 UPDATE papers
 SET status = 'queued', error = NULL, progress_text = '', updated_at = $2
@@ -425,7 +370,9 @@ INSERT INTO questions (
   figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
-  normalized_text, embedding, embedding_space, created_at, updated_at
+  normalized_text, embedding, embedding_space, created_at, updated_at,
+  difficulty, assessment_source, reviewed_svg_hash,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7,
   $8, $9, $10, $11,
@@ -433,7 +380,9 @@ INSERT INTO questions (
   $15, $16, $17, $18, $19,
   $20, $21, $22, $23,
   $24, $25, $26,
-  $27, NULLIF($28::text, '')::vector, $29, $30, $31
+  $27, NULLIF($28::text, '')::vector, $29, $30, $31,
+  $33, $34, $35,
+  $36, COALESCE(NULLIF($37::text, ''), 'not_applicable'), $38, COALESCE($39::jsonb, '[]'::jsonb)
 )
 ON CONFLICT (id) DO UPDATE SET
   pool_status = EXCLUDED.pool_status,
@@ -469,7 +418,14 @@ ON CONFLICT (id) DO UPDATE SET
     WHEN $32::boolean THEN questions.embedding_space
     ELSE EXCLUDED.embedding_space
   END,
-  updated_at = EXCLUDED.updated_at
+  updated_at = EXCLUDED.updated_at,
+  difficulty = COALESCE(EXCLUDED.difficulty, questions.difficulty),
+  assessment_source = COALESCE(EXCLUDED.assessment_source, questions.assessment_source),
+  reviewed_svg_hash = EXCLUDED.reviewed_svg_hash,
+  has_answer_conflict = EXCLUDED.has_answer_conflict,
+  math_witness_status = EXCLUDED.math_witness_status,
+  is_placeholder_stem = EXCLUDED.is_placeholder_stem,
+  merge_diagnostics = EXCLUDED.merge_diagnostics
 RETURNING
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
   options_json, structured_options, option_layout, parts,
@@ -478,7 +434,9 @@ RETURNING
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
   normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
+  embedding_space, created_at, updated_at,
+  difficulty, assessment_source, reviewed_svg_hash,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 `
 
 type UpsertQuestionParams struct {
@@ -514,6 +472,13 @@ type UpsertQuestionParams struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	Column32           bool
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	Column37           string
+	IsPlaceholderStem  bool
+	Column39           []byte
 }
 
 type UpsertQuestionRow struct {
@@ -548,6 +513,13 @@ type UpsertQuestionRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) UpsertQuestion(ctx context.Context, arg UpsertQuestionParams) (UpsertQuestionRow, error) {
@@ -584,6 +556,13 @@ func (q *Queries) UpsertQuestion(ctx context.Context, arg UpsertQuestionParams) 
 		arg.CreatedAt,
 		arg.UpdatedAt,
 		arg.Column32,
+		arg.Difficulty,
+		arg.AssessmentSource,
+		arg.ReviewedSvgHash,
+		arg.HasAnswerConflict,
+		arg.Column37,
+		arg.IsPlaceholderStem,
+		arg.Column39,
 	)
 	var i UpsertQuestionRow
 	err := row.Scan(
@@ -618,6 +597,13 @@ func (q *Queries) UpsertQuestion(ctx context.Context, arg UpsertQuestionParams) 
 		&i.EmbeddingSpace,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Difficulty,
+		&i.AssessmentSource,
+		&i.ReviewedSvgHash,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
+		&i.MergeDiagnostics,
 	)
 	return i, err
 }

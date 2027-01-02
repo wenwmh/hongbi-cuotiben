@@ -186,6 +186,24 @@ func (w *ExtractPaperWorker) updateProgressForRun(
 	})
 }
 
+func checkPaperRunOwnershipPool(ctx context.Context, pool *pgxpool.Pool, paperID, runID, procToken string) (bool, error) {
+	if pool == nil {
+		return false, nil
+	}
+	var status, dbRunID, dbToken string
+	err := pool.QueryRow(ctx,
+		`SELECT status, COALESCE(extract_run_id, ''), COALESCE(extract_token, '') FROM papers WHERE id = $1`,
+		paperID,
+	).Scan(&status, &dbRunID, &dbToken)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return status == "extracting" && dbRunID == runID && dbToken == procToken, nil
+}
+
 func checkPaperRunOwnershipTx(ctx context.Context, tx pgx.Tx, paperID, runID, procToken string) (bool, error) {
 	var status, dbRunID, dbToken string
 	err := tx.QueryRow(ctx,
@@ -300,8 +318,9 @@ func failPaperForRun(
 	return &p, true, nil
 }
 
-// publishCanonicalPagesFromRun promotes this winning run's private rendered pages to canonical
-// papers/{paperID}/pages/page-{n}-{full,preview}.jpg keys ONLY while holding LockPaperByID (#103 P0-1).
+// publishCanonicalPagesFromRun promotes this run's private rendered pages to canonical
+// papers/{paperID}/pages/page-{n}-{full,preview}.jpg keys OUTSIDE any DB transaction lock
+// so object storage I/O never stalls LockPaperByID.
 func publishCanonicalPagesFromRun(ctx context.Context, store storage.Store, pages []renderedPageAsset) error {
 	if store == nil {
 		return nil

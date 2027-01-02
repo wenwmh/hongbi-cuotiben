@@ -66,19 +66,28 @@ func mergeDocxBoundaryDuplicate(prev, incoming PreparedDocxQuestion) PreparedDoc
 			out.OptionLayout = incoming.OptionLayout
 		}
 	}
-	if len(incoming.Parts) > len(prev.Parts) {
-		out.Parts = incoming.Parts
-	}
-	if strings.TrimSpace(out.AnswerLatex) == "" && strings.TrimSpace(incoming.AnswerLatex) != "" {
-		out.AnswerLatex = incoming.AnswerLatex
-		out.AnswerSource = incoming.AnswerSource
-	}
-	if len([]rune(strings.TrimSpace(incoming.AnalysisLatex))) > len([]rune(strings.TrimSpace(out.AnalysisLatex))) {
-		out.AnalysisLatex = incoming.AnalysisLatex
-		if out.AnswerSource == "none" && incoming.AnswerSource != "" {
-			out.AnswerSource = incoming.AnswerSource
-		}
-	}
+	mergedParts, partConflict, _, partDiags := mergeExtractedPartsAtomically(
+		prev.Parts, incoming.Parts, prev.AnswerSource, incoming.AnswerSource, nil, nil,
+	)
+	out.Parts = mergedParts
+	mergedAns := mergeAtomicAnswerBundles(
+		atomicAnswerBundle{
+			Answer: prev.AnswerLatex, Analysis: prev.AnalysisLatex,
+			Source: prev.AnswerSource, HasPartAnswer: hasPartsAnswerContent(prev.Parts),
+			Conflict: prev.AnswerConflict, Diagnostics: prev.MergeDiagnostics,
+		},
+		atomicAnswerBundle{
+			Answer: incoming.AnswerLatex, Analysis: incoming.AnalysisLatex,
+			Source: incoming.AnswerSource, HasPartAnswer: hasPartsAnswerContent(incoming.Parts),
+			Conflict: incoming.AnswerConflict, Diagnostics: incoming.MergeDiagnostics,
+		},
+		"stem",
+	)
+	out.AnswerLatex = mergedAns.Answer
+	out.AnalysisLatex = mergedAns.Analysis
+	out.AnswerSource = mergedAns.Source
+	out.AnswerConflict = mergedAns.Conflict || partConflict
+	out.MergeDiagnostics = appendUniqueDiagnostics(mergedAns.Diagnostics, partDiags...)
 	if out.FigureImageID == "" && incoming.FigureImageID != "" {
 		out.FigureImageID = incoming.FigureImageID
 		out.FigureKind = incoming.FigureKind

@@ -2,26 +2,13 @@ package figures
 
 import (
 	"bytes"
-	"regexp"
+	"encoding/json"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
-)
-
-var (
-	reBarePlaceholderStem     = regexp.MustCompile(`^第\s*[^\s]{1,32}\s*题$`)
-	unresolvedAnalysisMarkers = []string{
-		"冲突待核",
-		"未经数值沙箱验证",
-	}
-	placeholderStemMarkers = []string{
-		"自由直批占位",
-		"纯答题卡占位",
-		"可在试卷校对台补全原题干",
-		"待补充原题干",
-	}
 )
 
 // FigureStatusInput carries post-mutation question state for resolving pool_status after redraw/recrop.
@@ -35,6 +22,9 @@ type FigureStatusInput struct {
 	FigureImageKey    *string
 	FigureSvg         *string
 	FigureTikz        *string
+	ReviewedSvgHash   *string
+	HasAnswerConflict bool
+	MathWitnessStatus string
 	HasDiagramSpec    bool
 	StructuredOptions []StructuredOption
 	Parts             []QuestionPart
@@ -43,46 +33,36 @@ type FigureStatusInput struct {
 
 // IsPlaceholderStem reports whether a question stem is empty or a fallback placeholder.
 func IsPlaceholderStem(stem string) bool {
-	s := strings.TrimSpace(stem)
-	if s == "" || s == "（Word 试卷内容）" || s == "(Word 试卷内容)" {
-		return true
-	}
-	if reBarePlaceholderStem.MatchString(s) {
-		return true
-	}
-	for _, marker := range placeholderStemMarkers {
-		if strings.Contains(s, marker) {
-			return true
-		}
-	}
-	return false
+	return domainpolicy.IsPlaceholderStem(stem, "")
 }
 
 // IsPlaceholderPartStem reports whether a composite part stem is empty or placeholder text.
 func IsPlaceholderPartStem(stem, partNo string) bool {
-	s := strings.TrimSpace(stem)
-	if s == "" {
-		return true
-	}
-	if n := strings.TrimSpace(partNo); n != "" && s == n {
-		return true
-	}
-	return IsPlaceholderStem(s)
+	return domainpolicy.IsPlaceholderStem(stem, partNo)
 }
 
 // FindUnresolvedAnalysisWarning returns the first unresolved AI warning marker found in top-level or part analysis.
 func FindUnresolvedAnalysisWarning(analysis string, parts []QuestionPart) string {
-	for _, marker := range unresolvedAnalysisMarkers {
-		if strings.Contains(analysis, marker) {
-			return marker
-		}
-		for _, p := range parts {
-			if strings.Contains(p.AnalysisLatex, marker) {
-				return marker
-			}
-		}
+	var partsJSON []byte
+	if len(parts) > 0 {
+		partsJSON, _ = json.Marshal(parts)
 	}
-	return ""
+	return domainpolicy.FindUnresolvedAnalysisWarning(analysis, partsJSON)
+}
+
+// ComputeQuestionReadiness computes server-driven readiness capabilities and
+// incorporates PendingVectorReview into CanVerify and CanAssemble.
+func ComputeQuestionReadiness(in domainpolicy.QuestionReadinessInput) *domainpolicy.QuestionReadiness {
+	r := domainpolicy.ComputeQuestionReadiness(in)
+	if domainpolicy.PendingVectorReview(in.FigureKind, in.FigureSvg, in.ReviewedSvgHash) {
+		r.CanVerify = false
+		r.CanAssemble = false
+		r.Blockers = append(r.Blockers, domainpolicy.ReadinessBlocker{
+			Code:    domainpolicy.BlockerFigureUnready,
+			Message: "矢量配图尚未人工审校确认，请先审校矢量图后再审定入库",
+		})
+	}
+	return &r
 }
 
 func toExportStructuredOptions(opts []StructuredOption, vectorOnly bool) []exports.StructuredOption {
@@ -168,30 +148,37 @@ func hasFigureReadinessProblem(in FigureStatusInput) bool {
 }
 
 // ResolvePoolStatusAfterFigureUpdate lifts pool_status out of 'incomplete' to 'candidate'
-// once stem and figures are complete, and auto-promotes to 'verified' when answer_source is
-// official/teacher, analysis has no unresolved warning, and the question is not draft-only.
+// once stem and figures are complete, keeps AI-generated SVG diagrams in 'candidate' until
+// reviewed_svg_hash matches md5(figure_svg), and only promotes to 'verified' when answer_source
+// is official/teacher, trust invariants are clean, and the question is not draft-only.
 func ResolvePoolStatusAfterFigureUpdate(in FigureStatusInput) string {
-	if in.CurrentPoolStatus == "verified" {
-		return "verified"
-	}
-	if IsPlaceholderStem(in.StemLatex) {
-		return in.CurrentPoolStatus
+	if domainpolicy.IsPlaceholderStem(in.StemLatex, "") {
+		return "incomplete"
 	}
 	for _, p := range in.Parts {
-		if IsPlaceholderPartStem(p.StemLatex, p.PartNo) {
-			return in.CurrentPoolStatus
+		if domainpolicy.IsPlaceholderStem(p.StemLatex, p.PartNo) {
+			return "incomplete"
 		}
 	}
 	if hasFigureReadinessProblem(in) {
-		return in.CurrentPoolStatus
+		return "incomplete"
 	}
 	next := in.CurrentPoolStatus
 	if next == "incomplete" {
 		next = "candidate"
 	}
+	if domainpolicy.PendingVectorReview(in.FigureKind, derefTrim(in.FigureSvg), in.ReviewedSvgHash) {
+		return "candidate"
+	}
+	mw := strings.ToLower(strings.TrimSpace(in.MathWitnessStatus))
+	if in.HasAnswerConflict || mw == "unverified" || mw == "falsified" || FindUnresolvedAnalysisWarning(in.AnalysisLatex, in.Parts) != "" {
+		return "candidate"
+	}
+	if next == "verified" {
+		return "verified"
+	}
 	if next == "candidate" &&
 		(in.AnswerSource == "official" || in.AnswerSource == "teacher") &&
-		FindUnresolvedAnalysisWarning(in.AnalysisLatex, in.Parts) == "" &&
 		!in.OnlyDraftPapers {
 		return "verified"
 	}

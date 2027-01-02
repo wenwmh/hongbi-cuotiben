@@ -224,6 +224,7 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 	if req.CheckDuplicates != nil {
 		checkDups = *req.CheckDuplicates
 	}
+	VerifyRecognizedQuestionShiftLeft(opCtx, s.py, &rec)
 	simPQs, simMistakes := s.findRecognizedDuplicates(opCtx, actor.ID, rec.NormalizedText, checkDups)
 
 	assets.WriteJSON(w, http.StatusOK, map[string]any{
@@ -240,6 +241,9 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 			"answerLatex":       rec.AnswerLatex,
 			"analysisLatex":     rec.AnalysisLatex,
 			"answerSource":      rec.AnswerSource,
+			"hasAnswerConflict": rec.AnswerConflict,
+			"mathWitnessStatus": normalizeMathWitnessStatus(rec.MathWitnessStatus),
+			"mergeDiagnostics":  rec.MergeDiagnostics,
 			"knowledgePoints":   rec.KnowledgePoints,
 			"figure_bbox":       rec.FigureBBox,
 			"figureCaption":     rec.FigureCaption,
@@ -270,6 +274,9 @@ type recognizedSingleQ struct {
 	AnswerLatex       string
 	AnalysisLatex     string
 	AnswerSource      string
+	AnswerConflict    bool
+	MathWitnessStatus string
+	MergeDiagnostics  []MergeDiagnostic
 	KnowledgePoints   []string
 	FigureBBox        *[4]float64
 	FigureCaption     *string
@@ -370,8 +377,10 @@ func validateSingleQuestionRaw(raw any) (any, error) {
 		StemLatex: row.StemLatex, OptionsJson: row.OptionsJson,
 		StructuredOptions: row.StructuredOptions, OptionLayout: row.OptionLayout,
 		Parts: row.Parts, AnswerLatex: row.AnswerLatex, AnalysisLatex: row.AnalysisLatex,
-		AnswerSource: row.AnswerSource, KnowledgePoints: row.KnowledgePoints,
-		FigureBBox: row.FigureBBox, FigureCaption: row.FigureCaption,
+		AnswerSource: row.AnswerSource, AnswerConflict: row.AnswerConflict,
+		MathWitnessStatus: row.MathWitnessStatus, MergeDiagnostics: row.MergeDiagnostics,
+		KnowledgePoints: row.KnowledgePoints,
+		FigureBBox:      row.FigureBBox, FigureCaption: row.FigureCaption,
 		FigureKind: row.FigureKind, FigureSvg: row.FigureSvg, FigureTikz: row.FigureTikz,
 		FigureMode: row.FigureMode, DiagramSpec: row.DiagramSpec,
 		NormalizedText: row.NormalizedText, OptionFigures: row.OptionFigures,

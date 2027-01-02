@@ -37,7 +37,9 @@ SELECT
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
-  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at,
+  q.difficulty, q.assessment_source, q.reviewed_svg_hash,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.merge_diagnostics
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.paper_id = $1
@@ -53,7 +55,9 @@ SELECT
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
-  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at,
+  q.difficulty, q.assessment_source, q.reviewed_svg_hash,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.merge_diagnostics
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.id = $1;
@@ -68,7 +72,9 @@ SELECT
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
-  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at,
+  q.difficulty, q.assessment_source, q.reviewed_svg_hash,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.merge_diagnostics
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.question_id = $1
@@ -126,7 +132,9 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
   normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
+  embedding_space, created_at, updated_at,
+  difficulty, assessment_source, reviewed_svg_hash,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE owner_id = $1
   AND content_fingerprint = $2

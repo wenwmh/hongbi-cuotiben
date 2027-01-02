@@ -7,7 +7,8 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE id = $1;
 
@@ -41,7 +42,8 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE owner_id = $1 AND content_fingerprint = $2
 ORDER BY id COLLATE "C" ASC;

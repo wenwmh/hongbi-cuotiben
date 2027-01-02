@@ -1,3 +1,16 @@
+-- name: ListBatchIDsByPaperIDs :many
+SELECT id::text AS id
+FROM batches
+WHERE paper_id = ANY($1::text[])
+ORDER BY id COLLATE "C" ASC;
+
+-- name: LockBatchesByIDs :many
+SELECT id, paper_id, published
+FROM batches
+WHERE id = ANY($1::text[])
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE;
+
 -- name: LockPaperByID :one
 SELECT
   id, owner_id, title, status, page_count, source_kind, updated_at
@@ -10,7 +23,9 @@ SELECT
   id, owner_id, pool_status, kind, stem_latex, options_json, structured_options, option_layout, parts,
   analysis_latex, answer_source,
   figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption, figure_image_key,
-  figure_mode, content_fingerprint, updated_at
+  figure_mode, content_fingerprint, normalized_text,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem,
+  updated_at
 FROM questions
 WHERE id = $1
 FOR UPDATE;
@@ -30,23 +45,6 @@ JOIN questions q ON q.id = pi.question_id
 WHERE pi.id = ANY($1::text[])
 ORDER BY pi.id COLLATE "C" ASC
 FOR UPDATE OF pi;
-
--- name: LockLinkedMistakes :many
-SELECT
-  m.id,
-  m.question_id,
-  m.paper_question_id,
-  m.question_result_id,
-  m.figure_image_key,
-  m.figure_svg,
-  m.updated_at,
-  qr.question_id AS result_question_id
-FROM mistakes m
-LEFT JOIN question_results qr ON qr.id = m.question_result_id
-WHERE ($1::text <> '' AND m.question_id = $1)
-   OR (cardinality($2::text[]) > 0 AND m.paper_question_id = ANY($2::text[]))
-ORDER BY m.id COLLATE "C" ASC
-FOR UPDATE OF m;
 
 -- name: UpdateQuestionFigureFields :exec
 UPDATE questions
@@ -74,7 +72,7 @@ WHERE id = $1;
 
 -- name: GetPaperQuestionViewRow :one
 SELECT
-  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.source_page, pi.no, q.kind, pi.max_score,
   q.pool_status,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
@@ -84,6 +82,7 @@ SELECT
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, q.embedding_space,
   (q.embedding IS NOT NULL OR q.embedding_space <> '') AS has_embedding,
+  q.reviewed_svg_hash, q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem,
   pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
@@ -92,23 +91,6 @@ WHERE pi.id = $1;
 -- name: TouchPaperUpdatedAt :exec
 UPDATE papers
 SET updated_at = $2
-WHERE id = $1;
-
--- name: UpdateMistakeFigureFields :exec
-UPDATE mistakes
-SET
-  question_id = COALESCE(NULLIF($2::text, ''), question_id),
-  figure_image_key = $3,
-  figure_svg = $4,
-  figure_mode = $5,
-  updated_at = $6
-WHERE id = $1;
-
--- name: TouchMistakeUpdatedAt :exec
-UPDATE mistakes
-SET
-  question_id = COALESCE(NULLIF($2::text, ''), question_id),
-  updated_at = $3
 WHERE id = $1;
 
 -- name: UpsertDocumentPage :one

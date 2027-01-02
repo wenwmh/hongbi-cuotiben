@@ -66,6 +66,8 @@ type ExtractedQuestionRow struct {
 	AnswerEvidencePages      []int
 	AnswerConflict           bool
 	AnswerConflictNote       string
+	MathWitnessStatus        string
+	MergeDiagnostics         []MergeDiagnostic
 	FigureKind               string
 	DiagramSpec              map[string]any
 	FigureSvg                *string

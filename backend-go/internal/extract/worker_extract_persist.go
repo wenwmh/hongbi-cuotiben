@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
 )
@@ -19,6 +19,26 @@ func (w *ExtractPaperWorker) persistExtractedPaperTx(
 	rows []ExtractedQuestionRow,
 	crops cropBundle,
 ) (sqlcgen.Paper, int, error) {
+	// Lock-free pre-checks and canonical page publishing MUST happen outside the DB transaction
+	// so up to hundreds of object-storage calls never hold LockPaperByID / batches locks.
+	owned, oerr := checkPaperRunOwnershipPool(ctx, w.Pool, claimed.ID, runID, procToken)
+	if oerr != nil {
+		return sqlcgen.Paper{}, 0, oerr
+	}
+	if !owned {
+		return sqlcgen.Paper{}, 0, errExtractRunSuperseded
+	}
+	terminal, terr := isPaperSetTerminal(ctx, w.Pool, []string{claimed.ID})
+	if terr != nil {
+		return sqlcgen.Paper{}, 0, terr
+	}
+	if terminal {
+		return sqlcgen.Paper{}, 0, errExtractPaperTerminal
+	}
+	if err := publishCanonicalPagesFromRun(ctx, w.Store, pages); err != nil {
+		return sqlcgen.Paper{}, 0, err
+	}
+
 	var completed sqlcgen.Paper
 	var count int
 	err := runTxWithLockRetry(nil, ctx, "试卷提取落库超时", func() error {
@@ -48,10 +68,34 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	qtx := sqlcgen.New(tx)
 
-	// Stage 1 lock: papers + strict (extract_run_id, extract_token) ownership check (#103).
-	live, err := qtx.LockPaperByID(ctx, claimed.ID)
+	// Pre-discover sibling papers linked via current paper_items.question_id so we lock
+	// strict global 12-table order: #2 batches -> #3 papers (including siblings, COLLATE "C" ASC) -> #4 questions -> #10 paper_items.
+	preItems, err := qtx.ListPaperItemsByPaperID(ctx, claimed.ID)
 	if err != nil {
 		return sqlcgen.Paper{}, 0, err
+	}
+	preQIDs := make([]string, 0, len(preItems))
+	for _, it := range preItems {
+		if it.QuestionID != "" {
+			preQIDs = append(preQIDs, it.QuestionID)
+		}
+	}
+	paperIDsToLock := []string{claimed.ID}
+	if uniqPreQ := uniqueSortedStrings(preQIDs); len(uniqPreQ) > 0 {
+		sibPIDs, serr := qtx.ListSiblingPaperIDsByQuestionIDs(ctx, uniqPreQ)
+		if serr != nil {
+			return sqlcgen.Paper{}, 0, serr
+		}
+		paperIDsToLock = append(paperIDsToLock, sibPIDs...)
+	}
+
+	lockedPapers, _, err := lockBatchesAndPapersOrderedTx(ctx, qtx, paperIDsToLock, claimed.ID)
+	if err != nil {
+		return sqlcgen.Paper{}, 0, err
+	}
+	live, ok := lockedPapers[claimed.ID]
+	if !ok {
+		return sqlcgen.Paper{}, 0, errExtractRunSuperseded
 	}
 	owned, oerr := checkPaperRunOwnershipTx(ctx, tx, live.ID, runID, procToken)
 	if oerr != nil {
@@ -60,8 +104,13 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 	if !owned {
 		return sqlcgen.Paper{}, 0, errExtractRunSuperseded
 	}
-	if err := publishCanonicalPagesFromRun(ctx, w.Store, pages); err != nil {
-		return sqlcgen.Paper{}, 0, err
+	// Terminal batch guard under #2 batches + #3 papers lock: never destructively overwrite published/returned papers.
+	terminal, terr := isPaperSetTerminal(ctx, tx, []string{live.ID})
+	if terr != nil {
+		return sqlcgen.Paper{}, 0, terr
+	}
+	if terminal {
+		return sqlcgen.Paper{}, 0, errExtractPaperTerminal
 	}
 	stamp := nextMonotonicTime(live.UpdatedAt)
 
@@ -94,6 +143,18 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 		oldItemByID[it.ID] = it
 		oldItemIDSet[it.ID] = struct{}{}
 		preLockQSet[it.QuestionID] = struct{}{}
+	}
+	// Verify every sibling paper linked to locked questions was already locked in stage #3.
+	if len(preLockQSet) > 0 {
+		postSibs, serr := qtx.ListSiblingPaperIDsByQuestionIDs(ctx, sortedSetKeys(preLockQSet))
+		if serr != nil {
+			return sqlcgen.Paper{}, 0, serr
+		}
+		for _, pid := range postSibs {
+			if _, ok := lockedPapers[pid]; !ok {
+				return sqlcgen.Paper{}, 0, errLockOrderRetry
+			}
+		}
 	}
 
 	// Stage 2 lock: questions (COLLATE "C" ASC).
@@ -153,24 +214,26 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 	savedQuestionIDs := make([]string, 0, len(plansByQID))
 	for _, pl := range plansByQID {
 		row := pl.row
-		rowAnalysis := row.AnalysisLatex
-		if row.AnswerConflict && row.AnswerConflictNote != "" && !strings.Contains(rowAnalysis, row.AnswerConflictNote) {
-			if strings.TrimSpace(rowAnalysis) != "" {
-				rowAnalysis += "\n"
-			}
-			rowAnalysis += row.AnswerConflictNote
+		var preservedRevHash *string
+		if existingQ, ok := lockedPoolByID[pl.resolvedQID]; ok && derefTrim(existingQ.FigureSvg) == derefTrim(row.FigureSvg) {
+			preservedRevHash = existingQ.ReviewedSvgHash
 		}
-		rowPoolStatus := extractRowPoolStatus(live.SourceKind, *pl, rowAnalysis)
+		rowPoolStatus := extractRowPoolStatus(live.SourceKind, *pl, row.AnalysisLatex, preservedRevHash)
+		isPlaceholder := domainpolicy.HasPlaceholderStem(row.StemLatex, row.No, pl.partsRaw)
 		savedQ, err := qtx.UpsertQuestion(ctx, sqlcgen.UpsertQuestionParams{
 			ID: pl.resolvedQID, OwnerID: live.OwnerID, PoolStatus: rowPoolStatus, Subject: live.Subject,
 			Kind: row.Kind, DefaultMaxScore: row.MaxScore, StemLatex: row.StemLatex,
 			OptionsJson: pl.optsJSONRaw, StructuredOptions: pl.structOptsRaw, OptionLayout: pl.optLayout,
-			Parts: pl.partsRaw, AnswerLatex: row.AnswerLatex, AnalysisLatex: rowAnalysis,
+			Parts: pl.partsRaw, AnswerLatex: row.AnswerLatex, AnalysisLatex: row.AnalysisLatex,
 			AnswerSource: row.AnswerSource, FigureKind: row.FigureKind, DiagramSpec: pl.diagSpecRaw,
 			FigureSvg: row.FigureSvg, FigureTikz: row.FigureTikz, FigureCaption: row.FigureCaption,
 			FigureImageKey: pl.stemFigKey, FigureMode: pl.figMode, KnowledgePoints: pl.kpsRaw, Rubric: pl.rubricRaw,
 			ContentFingerprint: pl.fp, VariantOfID: nil, UsageCount: 1,
 			NormalizedText: row.NormalizedText, EmbeddingSpace: "", CreatedAt: pl.prevCreatedAt, UpdatedAt: stamp,
+			HasAnswerConflict: row.AnswerConflict,
+			Column32:          normalizeMathWitnessStatus(row.MathWitnessStatus),
+			IsPlaceholderStem: isPlaceholder,
+			Column34:          marshalMergeDiagnostics(row.MergeDiagnostics),
 		})
 		if err != nil {
 			return sqlcgen.Paper{}, 0, fmt.Errorf("upsert question %s: %w", row.No, err)

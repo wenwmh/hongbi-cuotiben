@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
@@ -186,7 +187,7 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 	hasFig := uploadedPoolFigKey != "" || cleanSvg != nil || derefStr(req.FigureTikz) != "" || req.FigureKind != "none"
 	normStem, normOptsJSON, normStructOpts, normLayout := NormalizeChoiceOptions(req.Kind, req.StemLatex, req.OptionsJson, structOpts, req.OptionLayout, hasFig)
 	if req.AnswerSource == "teacher" || req.AnswerSource == "official" {
-		if msg := paperConfirmBlockerForFields(normStem, no, req.AnalysisLatex, parts); msg != "" {
+		if msg := paperConfirmBlockerForFields(normStem, no, req.AnalysisLatex, parts, false, "not_applicable"); msg != "" {
 			cleanupUploads()
 			return errConflict(msg)
 		}
@@ -270,20 +271,23 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 		}
 
 		stamp := nextUpdatedAt(s.now(), livePaper.UpdatedAt)
+		reviewedHash := md5HexPtr(cleanSvg)
+		isPlaceholder := domainpolicy.HasPlaceholderStem(normStem, no, mustJSON(parts))
 		poolStatus := resolvePaperPoolStatus(paperPoolStatusInput{
-			SourceKind:     livePaper.SourceKind,
-			No:             no,
-			StemLatex:      normStem,
-			OptionLayout:   normLayout,
-			AnalysisLatex:  req.AnalysisLatex,
-			AnswerSource:   req.AnswerSource,
-			FigureKind:     req.FigureKind,
-			FigureImageKey: poolFig,
-			FigureSvg:      cleanSvg,
-			FigureTikz:     req.FigureTikz,
-			HasDiagramSpec: hasNonNullJSON(diagSpec),
-			StructuredOpts: normStructOpts,
-			Parts:          parts,
+			SourceKind:      livePaper.SourceKind,
+			No:              no,
+			StemLatex:       normStem,
+			OptionLayout:    normLayout,
+			AnalysisLatex:   req.AnalysisLatex,
+			AnswerSource:    req.AnswerSource,
+			FigureKind:      req.FigureKind,
+			FigureImageKey:  poolFig,
+			FigureSvg:       cleanSvg,
+			FigureTikz:      req.FigureTikz,
+			ReviewedSvgHash: reviewedHash,
+			HasDiagramSpec:  hasNonNullJSON(diagSpec),
+			StructuredOpts:  normStructOpts,
+			Parts:           parts,
 		})
 		var matched *sqlcgen.LockQuestionsByIDsRow
 		if poolStatus == "verified" {
@@ -325,6 +329,8 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 				Rubric: mustJSON(rubric), ContentFingerprint: fp, VariantOfID: nil,
 				UsageCount: 1, NormalizedText: normText, Column28: embVec, EmbeddingSpace: embSpace,
 				CreatedAt: stamp, UpdatedAt: stamp, Column32: false,
+				ReviewedSvgHash: reviewedHash, HasAnswerConflict: false,
+				Column37: "not_applicable", IsPlaceholderStem: isPlaceholder, Column39: []byte("[]"),
 			})
 			if err != nil {
 				return createOutcome{}, err

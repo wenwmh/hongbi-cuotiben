@@ -49,7 +49,9 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
   normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
+  embedding_space, created_at, updated_at,
+  difficulty, assessment_source, reviewed_svg_hash,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE id IN (
   SELECT pi.question_id FROM paper_items pi
@@ -67,7 +69,9 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
   normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
+  embedding_space, created_at, updated_at,
+  difficulty, assessment_source, reviewed_svg_hash,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC
@@ -123,7 +127,9 @@ SELECT
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
-  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at,
+  q.difficulty, q.assessment_source, q.reviewed_svg_hash,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.merge_diagnostics
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.paper_id = $1
@@ -141,7 +147,9 @@ SELECT
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
-  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at,
+  q.difficulty, q.assessment_source, q.reviewed_svg_hash,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.merge_diagnostics
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.id = ANY($1::text[])
@@ -172,44 +180,3 @@ SELECT
 FROM paper_items pi
 WHERE pi.question_id = ANY($1::text[])
 GROUP BY pi.question_id;
-
--- name: LockLinkedMistakes :many
-SELECT
-  m.id,
-  m.owner_id,
-  m.question_id,
-  m.paper_question_id,
-  m.question_result_id,
-  m.figure_image_key,
-  m.normalized_text,
-  m.embedding_space,
-  (m.embedding IS NOT NULL)::boolean AS has_embedding,
-  m.updated_at,
-  qr.question_id AS result_question_id,
-  (b.id IS NOT NULL)::boolean AS has_batch,
-  b.published AS batch_published,
-  b.show_answers AS batch_show_answers,
-  EXISTS (
-    SELECT 1 FROM memberships mb
-    WHERE mb.class_id = b.class_id AND mb.student_id = m.owner_id
-  )::boolean AS student_in_class,
-  EXISTS (
-    SELECT 1 FROM assignments a
-    WHERE a.batch_id = b.id
-  )::boolean AS has_assignment,
-  EXISTS (
-    SELECT 1 FROM assignments a
-    JOIN assignment_submissions asub ON asub.assignment_id = a.id
-    WHERE a.batch_id = b.id
-      AND asub.student_id = m.owner_id
-      AND asub.state = 'returned'
-      AND asub.submission_id = s.id
-  )::boolean AS assignment_returned
-FROM mistakes m
-LEFT JOIN question_results qr ON qr.id = m.question_result_id
-LEFT JOIN submissions s ON s.id = qr.submission_id
-LEFT JOIN batches b ON b.id = s.batch_id
-WHERE ($1::text <> '' AND m.question_id = $1)
-   OR (cardinality($2::text[]) > 0 AND m.paper_question_id = ANY($2::text[]))
-ORDER BY m.id COLLATE "C" ASC
-FOR UPDATE OF m;

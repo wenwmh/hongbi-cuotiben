@@ -27,6 +27,9 @@ type PreparedDocxQuestion struct {
 	AnswerLatex       string                     `json:"answerLatex"`
 	AnalysisLatex     string                     `json:"analysisLatex"`
 	AnswerSource      string                     `json:"answerSource"`
+	AnswerConflict    bool                       `json:"hasAnswerConflict,omitempty"`
+	MathWitnessStatus string                     `json:"mathWitnessStatus,omitempty"`
+	MergeDiagnostics  []MergeDiagnostic          `json:"mergeDiagnostics,omitempty"`
 	FigureKind        string                     `json:"figureKind"`
 	DiagramSpec       json.RawMessage            `json:"diagramSpec"`
 	FigureSvg         *string                    `json:"figureSvg"`

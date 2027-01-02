@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
 )
@@ -284,11 +285,12 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 	}
 
 	at := s.nowFn().UTC().Truncate(time.Millisecond)
+	partsRaw := marshalJSONArray(norm.Parts)
 	inserted, err := qtx.InsertQuestion(r.Context(), sqlcgen.InsertQuestionParams{
 		ID: qid, OwnerID: actor.ID, PoolStatus: fields.PoolStatus, Subject: strings.TrimSpace(fields.Subject),
 		Kind: fields.Kind, DefaultMaxScore: resolvedDefaultMax, StemLatex: norm.StemLatex,
 		OptionsJson: marshalJSONArray(norm.OptionsJSON), StructuredOptions: marshalJSONArray(norm.StructuredOptions),
-		OptionLayout: norm.OptionLayout, Parts: marshalJSONArray(norm.Parts),
+		OptionLayout: norm.OptionLayout, Parts: partsRaw,
 		AnswerLatex: fields.AnswerLatex, AnalysisLatex: fields.AnalysisLatex, AnswerSource: fields.AnswerSource,
 		FigureKind: fields.FigureKind, DiagramSpec: fields.DiagramSpec, FigureSvg: norm.FigureSvg,
 		FigureTikz: fields.FigureTikz, FigureCaption: fields.FigureCaption, FigureImageKey: uploadedKey,
@@ -296,6 +298,9 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 		Rubric: marshalJSONArray(fields.Rubric), ContentFingerprint: norm.ContentFingerprint,
 		VariantOfID: fields.VariantOfID, UsageCount: 0, NormalizedText: norm.NormalizedText,
 		Column28: embedLit, EmbeddingSpace: embedSpace, CreatedAt: at, UpdatedAt: at,
+		HasAnswerConflict: false, Column33: "not_applicable",
+		IsPlaceholderStem: domainpolicy.HasPlaceholderStem(norm.StemLatex, "", partsRaw),
+		Column35:          []byte("[]"),
 	})
 	if err != nil {
 		cleanupUploaded()

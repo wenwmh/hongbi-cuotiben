@@ -4,72 +4,63 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/mistakesync"
 )
 
-// syncLinkedMistakesTx locks and updates linked mistakes in strict COLLATE "C" order,
-// protecting forked question variants (matching apps/api/src/linked-mistakes.ts) and
-// preserving existing figure_svg on stem recrop (matching apps/api/src/papers.ts:2249-2257).
+// syncLinkedMistakesTx delegates linked mistake synchronization to the single
+// transactional write kernel (mistakesync.SyncLinkedQuestionMistakesTx), ensuring
+// strict COLLATE "C" locking, fork isolation, VectorOnly/show_answers/membership/
+// returned-assignment guards, and unverified AI analysis scrubbing.
 func syncLinkedMistakesTx(
 	ctx context.Context,
-	qtx *sqlcgen.Queries,
-	preQID string,
+	tx pgx.Tx,
+	updatedPQ sqlcgen.GetPaperQuestionViewRowRow,
 	affectedPQIDs []string,
 	req figureMutationReq,
 	stamp time.Time,
 	addRetired func(*string),
 ) error {
-	linkedMistakes, err := qtx.LockLinkedMistakes(ctx, sqlcgen.LockLinkedMistakesParams{
-		Column1: preQID,
-		Column2: affectedPQIDs,
+	mode := mistakesync.ModeTouchOnly
+	var figKey *string
+	figMode := updatedPQ.FigureMode
+	switch {
+	case req.Mode == modeRecropStem:
+		mode = mistakesync.ModeRecropStem
+		k := req.NextKey
+		figKey = &k
+		figMode = "image"
+	case req.Mode == modeClearStem || (req.Mode == modeRecropOption && req.ClearStemFigure):
+		mode = mistakesync.ModeClearStem
+		figMode = "auto"
+	}
+	retired, err := mistakesync.SyncLinkedQuestionMistakesTx(ctx, tx, mistakesync.SyncQuestionParams{
+		Mode:                     mode,
+		QuestionID:               updatedPQ.QuestionID,
+		TeacherOwnerID:           updatedPQ.OwnerID,
+		AffectedPaperQuestionIDs: affectedPQIDs,
+		PoolStatus:               updatedPQ.PoolStatus,
+		AnswerSource:             updatedPQ.AnswerSource,
+		HasAnswerConflict:        updatedPQ.HasAnswerConflict,
+		MathWitnessStatus:        updatedPQ.MathWitnessStatus,
+		IsPlaceholderStem:        updatedPQ.IsPlaceholderStem,
+		StemLatex:                updatedPQ.StemLatex,
+		AnalysisLatex:            updatedPQ.AnalysisLatex,
+		PartsJSON:                updatedPQ.Parts,
+		NormalizedText:           updatedPQ.NormalizedText,
+		FigureKind:               updatedPQ.FigureKind,
+		FigureSvg:                updatedPQ.FigureSvg,
+		FigureImageKey:           figKey,
+		FigureMode:               figMode,
+		Now:                      stamp,
 	})
 	if err != nil {
 		return err
 	}
-	for _, m := range linkedMistakes {
-		historicalID := derefTrim(m.ResultQuestionID)
-		if historicalID == "" {
-			historicalID = derefTrim(m.QuestionID)
-		}
-		if historicalID != "" && historicalID != preQID {
-			continue
-		}
-		mStamp := nextUpdatedAt(m.UpdatedAt, stamp)
-		switch {
-		case req.Mode == modeRecropStem:
-			addRetired(m.FigureImageKey)
-			nextKey := req.NextKey
-			if err := qtx.UpdateMistakeFigureFields(ctx, sqlcgen.UpdateMistakeFigureFieldsParams{
-				ID:             m.ID,
-				Column2:        preQID,
-				FigureImageKey: &nextKey,
-				FigureSvg:      m.FigureSvg,
-				FigureMode:     "image",
-				UpdatedAt:      mStamp,
-			}); err != nil {
-				return err
-			}
-		case req.Mode == modeClearStem || (req.Mode == modeRecropOption && req.ClearStemFigure):
-			addRetired(m.FigureImageKey)
-			if err := qtx.UpdateMistakeFigureFields(ctx, sqlcgen.UpdateMistakeFigureFieldsParams{
-				ID:             m.ID,
-				Column2:        preQID,
-				FigureImageKey: nil,
-				FigureSvg:      nil,
-				FigureMode:     "auto",
-				UpdatedAt:      mStamp,
-			}); err != nil {
-				return err
-			}
-		default:
-			if err := qtx.TouchMistakeUpdatedAt(ctx, sqlcgen.TouchMistakeUpdatedAtParams{
-				ID:        m.ID,
-				Column2:   preQID,
-				UpdatedAt: mStamp,
-			}); err != nil {
-				return err
-			}
-		}
+	for _, k := range retired {
+		kc := k
+		addRetired(&kc)
 	}
 	return nil
 }

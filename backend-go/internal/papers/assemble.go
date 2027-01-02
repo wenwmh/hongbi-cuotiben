@@ -107,7 +107,9 @@ func (s *Service) handleAssemblePaper(w http.ResponseWriter, r *http.Request) er
 			if q.OwnerID != actor.ID {
 				return assembleOutcome{}, errForbidden("没有权限")
 			}
-			if q.PoolStatus != "verified" || !canAssembleFigures(q) || findUnresolvedAnalysisWarning(q.AnalysisLatex, parseQuestionParts(q.Parts)) != "" {
+			if q.PoolStatus != "verified" || !canAssembleFigures(q) || q.HasAnswerConflict || q.IsPlaceholderStem ||
+				q.MathWitnessStatus == "unverified" || q.MathWitnessStatus == "falsified" ||
+				findUnresolvedAnalysisWarning(q.AnalysisLatex, parseQuestionParts(q.Parts)) != "" {
 				return assembleOutcome{}, errConflict("题目尚未完成审定入库或存在待消解冲突/配图缺失，请先确认入库后再组正式试卷")
 			}
 			qByID[q.ID] = q
@@ -258,6 +260,7 @@ func (s *Service) handleSortPaperQuestions(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return err
 	}
+	sourcePages := s.loadPaperItemSourcePages(r.Context(), paperID)
 	views := make([]PaperQuestionView, 0, len(sorted))
 	for _, q := range sorted {
 		qv := pqRowToView(
@@ -268,7 +271,11 @@ func (s *Service) handleSortPaperQuestions(w http.ResponseWriter, r *http.Reques
 			q.KnowledgePoints, q.Rubric, q.NormalizedText, q.HasEmbedding, q.EmbeddingSpace,
 			q.CreatedAt, q.UpdatedAt,
 		)
+		if pg, ok := sourcePages[q.ID]; ok {
+			qv.SourcePage = &pg
+		}
 		qv.PoolStatus = q.PoolStatus
+		attachPaperQuestionReadiness(&qv, q.ReviewedSvgHash, q.HasAnswerConflict, q.MathWitnessStatus, q.IsPlaceholderStem)
 		views = append(views, qv)
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, views)

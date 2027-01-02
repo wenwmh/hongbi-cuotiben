@@ -26,7 +26,7 @@ func (s *Service) execErrataTx(
 	optJSONRaw, structOptsRaw, partsRaw, kpRaw, rubricRaw []byte,
 	textChanged, fpChanged, autoLocalEmbed bool,
 	nextEmbedLit, nextEmbedSpace string,
-	stamp time.Time, classification classificationInput,
+	stamp time.Time, classification classificationInput, trust patchTrustState,
 ) (patchTxOutcome, error) {
 	retired := make(map[string]struct{})
 	keptSet := make(map[string]struct{})
@@ -49,6 +49,8 @@ func (s *Service) execErrataTx(
 			FigureTikz: nextFigTikz, FigureCaption: nextFigCaption, FigureImageKey: nextFigKey, FigureMode: nextFigMode,
 			KnowledgePoints: kpRaw, Rubric: rubricRaw, ContentFingerprint: norm.ContentFingerprint,
 			NormalizedText: norm.NormalizedText, UpdatedAt: stamp,
+			HasAnswerConflict: trust.hasAnswerConflict, Column27: trust.mathWitnessStatus,
+			IsPlaceholderStem: trust.isPlaceholderStem,
 		})
 		if err != nil {
 			return patchTxOutcome{}, err
@@ -74,6 +76,8 @@ func (s *Service) execErrataTx(
 			FigureTikz: nextFigTikz, FigureCaption: nextFigCaption, FigureImageKey: nextFigKey, FigureMode: nextFigMode,
 			KnowledgePoints: kpRaw, Rubric: rubricRaw, ContentFingerprint: norm.ContentFingerprint,
 			NormalizedText: norm.NormalizedText, Column25: nextEmbedLit, EmbeddingSpace: nextEmbedSpace, UpdatedAt: stamp,
+			HasAnswerConflict: trust.hasAnswerConflict, Column29: trust.mathWitnessStatus,
+			IsPlaceholderStem: trust.isPlaceholderStem,
 		})
 		if err != nil {
 			return patchTxOutcome{}, err
@@ -93,7 +97,9 @@ func (s *Service) execErrataTx(
 	}
 
 	if err := s.syncPoolQuestionToPapersAndMistakes(ctx, tx, qtx, errataSyncParams{
-		Updated: updatedView, PreviousDefaultMax: live.DefaultMaxScore, TextChanged: textChanged,
+		Updated: updatedView, HasAnswerConflict: trust.hasAnswerConflict,
+		MathWitnessStatus: trust.mathWitnessStatus, IsPlaceholderStem: trust.isPlaceholderStem, PartsRaw: partsRaw,
+		PreviousDefaultMax: live.DefaultMaxScore, TextChanged: textChanged,
 		NextEmbedLit: nextEmbedLit, NextEmbedSpace: nextEmbedSpace, AutoLocalEmbed: autoLocalEmbed,
 		Stamp: stamp, LockedPapers: lockedPapers, RetiredKeys: retired, DiagramSpecRaw: nextDiagSpec,
 		RubricRaw: rubricRaw, KnowledgePointsRaw: kpRaw, OptionsJSONRaw: optJSONRaw, StructuredOptionsRaw: structOptsRaw,

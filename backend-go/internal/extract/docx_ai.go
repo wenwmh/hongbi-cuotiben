@@ -381,6 +381,7 @@ func decodeDocxAIQuestions(raw any, visible map[string]bool, hasAnswerDoc bool) 
 				pq.AnswerSource = "ai_generated"
 			}
 		}
+		ReconcileDocxScoreConservation(&pq)
 		out = append(out, pq)
 	}
 	return out, nil

@@ -270,8 +270,10 @@ func TestCarbon32_WorkerExtractPersistPoolStatusGatesPG(t *testing.T) {
 		},
 		// AI generated -> candidate
 		{No: "10", Kind: "written", MaxScore: 5, StemLatex: "解方程 $4x=20$", AnswerLatex: "5", AnswerSource: "ai_generated", FigureKind: "none"},
-		// Clean official geometry with valid SVG -> verified
+		// Official geometry with unreviewed AI SVG -> stays candidate until teacher reviews SVG!
 		{No: "11", Kind: "written", MaxScore: 6, StemLatex: "如图，求圆面积", AnswerLatex: "9\\pi", AnalysisLatex: "半径3", AnswerSource: "official", FigureKind: "geometry", FigureSvg: &validSVG, FigureMode: "svg"},
+		// Clean official no-figure question -> verified
+		{No: "12", Kind: "written", MaxScore: 5, StemLatex: "计算 $3^2 + 4^2$", AnswerLatex: "25", AnalysisLatex: "9+16=25", AnswerSource: "official", FigureKind: "none"},
 	}
 
 	worker := &ExtractPaperWorker{Pool: h.Pool, Store: store}
@@ -296,7 +298,8 @@ func TestCarbon32_WorkerExtractPersistPoolStatusGatesPG(t *testing.T) {
 		"8":  "candidate",
 		"9":  "candidate",
 		"10": "candidate",
-		"11": "verified",
+		"11": "candidate",
+		"12": "verified",
 	}
 	qRows, err := h.Pool.Query(ctx, `SELECT pi.no, q.pool_status FROM paper_items pi JOIN questions q ON q.id = pi.question_id WHERE pi.paper_id = $1`, paperID)
 	if err != nil {

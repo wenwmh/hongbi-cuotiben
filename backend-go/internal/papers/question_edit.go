@@ -27,6 +27,7 @@ type patchPaperQuestionRequest struct {
 	FigureKind        *string             `json:"figureKind"`
 	DiagramSpec       json.RawMessage     `json:"diagramSpec"`
 	FigureSvg         json.RawMessage     `json:"figureSvg"`
+	VectorReviewed    *bool               `json:"vectorReviewed"`
 	FigureTikz        json.RawMessage     `json:"figureTikz"`
 	FigureCaption     json.RawMessage     `json:"figureCaption"`
 	FigureMode        *string             `json:"figureMode"`

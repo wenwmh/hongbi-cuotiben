@@ -30,7 +30,7 @@ func (s *Service) execForkVariantTx(
 	optJSONRaw, structOptsRaw, partsRaw, kpRaw, rubricRaw []byte,
 	textChanged, autoLocalEmbed bool,
 	nextEmbedLit, nextEmbedSpace string,
-	stamp time.Time, classification classificationInput,
+	stamp time.Time, classification classificationInput, trust patchTrustState,
 ) (patchTxOutcome, error) {
 	var reboundItem *sqlcgen.PaperItem
 
@@ -111,6 +111,8 @@ func (s *Service) execForkVariantTx(
 		ContentFingerprint: norm.ContentFingerprint, VariantOfID: &parentID, UsageCount: usageCount,
 		NormalizedText: norm.NormalizedText, Column28: embedLit, EmbeddingSpace: embedSpace,
 		CreatedAt: stamp, UpdatedAt: stamp,
+		HasAnswerConflict: trust.hasAnswerConflict, Column33: trust.mathWitnessStatus,
+		IsPlaceholderStem: trust.isPlaceholderStem, Column35: nonEmptyJSONArray(live.MergeDiagnostics),
 	})
 	if err != nil {
 		return patchTxOutcome{}, err

@@ -14,7 +14,20 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/mistakesync"
 )
+
+const errTerminalRedrawMsg = "该题已关联已发布或已发还的终态测验批次，禁止覆盖已审校配图"
+
+func resolveRedrawNextKind(curKind string, reqKind *string) string {
+	if reqKind != nil && *reqKind != "" {
+		return *reqKind
+	}
+	if IsProgrammaticDiagramKind(curKind) {
+		return curKind
+	}
+	return "geometry"
+}
 
 func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.requireTeacher(r)
@@ -35,6 +48,18 @@ func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Reques
 	}
 	if err := requireOwnerOrAdmin(actor, pre.OwnerID); err != nil {
 		return err
+	}
+	nextKind := resolveRedrawNextKind(pre.FigureKind, body.FigureKind)
+	if isDestructiveRedraw(pre.PoolStatus, pre.FigureKind, pre.FigureSvg, pre.ReviewedSvgHash, nextKind) {
+		linkedPIDs, lerr := s.q.ListLinkedPaperIDsForQuestion(r.Context(), pre.ID)
+		if lerr != nil {
+			return lerr
+		}
+		if terminal, terr := isPaperSetTerminal(r.Context(), s.pool, linkedPIDs); terr != nil {
+			return terr
+		} else if terminal {
+			return assets.ErrConflict(errTerminalRedrawMsg)
+		}
 	}
 
 	opCtx, cancel := context.WithTimeout(r.Context(), interactiveAITimeout)
@@ -63,18 +88,16 @@ func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return err
 		}
-		lockedPapers := make(map[string]sqlcgen.Paper, len(linkedPapers))
+		// Global 12-table lock order: #2 batches -> #3 papers -> #4 questions -> #10 paper_items -> #12 mistakes (LAST).
+		lockedPapers, sortedPIDs, err := lockBatchesAndPapersOrderedTx(opCtx, qtx, linkedPapers, "")
+		if err != nil {
+			return err
+		}
 		var times []time.Time
-		for _, pid := range linkedPapers {
-			p, perr := qtx.LockPaperByID(opCtx, pid)
-			if perr != nil {
-				if db.IsNotFound(perr) {
-					continue
-				}
-				return perr
+		for _, pid := range sortedPIDs {
+			if p, ok := lockedPapers[pid]; ok {
+				times = append(times, p.UpdatedAt)
 			}
-			lockedPapers[pid] = p
-			times = append(times, p.UpdatedAt)
 		}
 		liveQ, err := qtx.LockQuestionByID(opCtx, pre.ID)
 		if err != nil {
@@ -96,6 +119,13 @@ func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Reques
 				return errLockOrderRetry
 			}
 		}
+		if isDestructiveRedraw(liveQ.PoolStatus, liveQ.FigureKind, liveQ.FigureSvg, liveQ.ReviewedSvgHash, redrawn.FigureKind) {
+			if terminal, terr := isPaperSetTerminal(opCtx, tx, sortedPIDs); terr != nil {
+				return terr
+			} else if terminal {
+				return assets.ErrConflict(errTerminalRedrawMsg)
+			}
+		}
 
 		if liveQ.ID != redrawn.QuestionID || !liveQ.UpdatedAt.Equal(redrawn.BasedOn) {
 			return assets.ErrConflict("重绘期间原题已更新，请刷新后重新核对配图")
@@ -111,7 +141,7 @@ func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return err
 		}
-		if err := syncRedrawToPapersAndMistakesTx(opCtx, qtx, liveQ.ID, liveQ.OwnerID, lockedPapers, redrawn, stamp); err != nil {
+		if err := syncRedrawToPapersAndMistakesTx(opCtx, tx, qtx, updatedQ, lockedPapers, stamp); err != nil {
 			return err
 		}
 		// CRITICAL: Final AbortSignal check immediately before COMMIT — zero dirty writes on cancel!
@@ -133,28 +163,24 @@ func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Reques
 
 func syncRedrawToPapersAndMistakesTx(
 	ctx context.Context,
+	tx pgx.Tx,
 	qtx *sqlcgen.Queries,
-	qid string,
-	ownerID string,
+	updatedQ sqlcgen.UpdateQuestionRedrawFieldsRow,
 	lockedPapers map[string]sqlcgen.Paper,
-	redrawn *redrawnOutput,
 	stamp time.Time,
 ) error {
-	pqs, err := qtx.ListPaperQuestionsByQuestionID(ctx, qid)
+	pqs, err := qtx.ListPaperQuestionsByQuestionID(ctx, updatedQ.ID)
 	if err != nil {
 		return err
 	}
 	pqIDs := make([]string, 0, len(pqs))
-	pqSet := make(map[string]bool, len(pqs))
 	for _, pq := range pqs {
 		if _, ok := lockedPapers[pq.PaperID]; !ok {
 			return errLockOrderRetry
 		}
 		pqIDs = append(pqIDs, pq.ID)
-		pqSet[pq.ID] = true
 	}
 	sort.Strings(pqIDs)
-	svg := redrawn.FigureSvg
 	if len(pqIDs) > 0 {
 		lockedPQs, err := qtx.LockPaperQuestionsByIDs(ctx, pqIDs)
 		if err != nil {
@@ -183,43 +209,28 @@ func syncRedrawToPapersAndMistakesTx(
 			return err
 		}
 	}
-	mistakes, err := qtx.LockLinkedMistakesByQuestionAndPQs(ctx, sqlcgen.LockLinkedMistakesByQuestionAndPQsParams{
-		Column1: qid, Column2: pqIDs,
+	// Table #12 (mistakes) ALWAYS LAST via single mistakesync write kernel (clears mistakes.figure_image_key = NULL).
+	_, err = mistakesync.SyncLinkedQuestionMistakesTx(ctx, tx, mistakesync.SyncQuestionParams{
+		Mode:                     mistakesync.ModeRedrawSVG,
+		QuestionID:               updatedQ.ID,
+		TeacherOwnerID:           updatedQ.OwnerID,
+		AffectedPaperQuestionIDs: pqIDs,
+		PoolStatus:               updatedQ.PoolStatus,
+		AnswerSource:             updatedQ.AnswerSource,
+		HasAnswerConflict:        updatedQ.HasAnswerConflict,
+		MathWitnessStatus:        updatedQ.MathWitnessStatus,
+		IsPlaceholderStem:        updatedQ.IsPlaceholderStem,
+		StemLatex:                updatedQ.StemLatex,
+		AnalysisLatex:            updatedQ.AnalysisLatex,
+		PartsJSON:                updatedQ.Parts,
+		NormalizedText:           updatedQ.NormalizedText,
+		FigureKind:               updatedQ.FigureKind,
+		FigureSvg:                updatedQ.FigureSvg,
+		FigureImageKey:           nil,
+		FigureMode:               "svg",
+		Now:                      stamp,
 	})
-	if err != nil {
-		return err
-	}
-	for _, m := range mistakes {
-		histID := derefTrim(m.ResultQuestionID)
-		if histID == "" {
-			histID = derefTrim(m.QuestionID)
-		}
-		if histID != "" {
-			if histID != qid {
-				continue
-			}
-		} else if !pqSet[derefTrim(m.PaperQuestionID)] {
-			continue
-		}
-		if m.OwnerID != ownerID {
-			if derefTrim(m.QuestionResultID) == "" || !m.HasBatch || !m.StudentInClass {
-				continue
-			}
-			if m.HasAssignment {
-				if !m.AssignmentReturned {
-					continue
-				}
-			} else if m.BatchPublished == nil || !*m.BatchPublished {
-				continue
-			}
-		}
-		if err := qtx.UpdateMistakeRedrawFigure(ctx, sqlcgen.UpdateMistakeRedrawFigureParams{
-			ID: m.ID, FigureSvg: &svg, FigureMode: "svg", UpdatedAt: nextMonotonicTime(stamp, m.UpdatedAt),
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
+	return err
 }
 
 func (s *Service) commitRedrawPaperQuestionTx(
@@ -252,33 +263,32 @@ func (s *Service) commitRedrawPaperQuestionTx(
 		}
 		qid := prePQ.QuestionID
 
-		paperSet := map[string]struct{}{paperID: {}}
+		paperIDs := []string{paperID}
 		if qid != "" {
 			linked, lerr := qtx.ListLinkedPaperIDsForQuestion(opCtx, qid)
 			if lerr != nil {
 				return lerr
 			}
-			for _, pid := range linked {
-				paperSet[pid] = struct{}{}
-			}
+			paperIDs = append(paperIDs, linked...)
 		}
-		lockedPapers := make(map[string]sqlcgen.Paper, len(paperSet))
+		// Global 12-table lock order: #2 batches -> #3 papers -> #4 questions -> #10 paper_items -> #12 mistakes (LAST).
+		lockedPapers, sortedPIDs, err := lockBatchesAndPapersOrderedTx(opCtx, qtx, paperIDs, paperID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return assets.ErrNotFound("记录不存在")
+			}
+			return err
+		}
 		var times []time.Time
-		for _, pid := range sortedSetKeys(paperSet) {
-			lp, perr := qtx.LockPaperByID(opCtx, pid)
-			if perr != nil {
-				if db.IsNotFound(perr) {
-					if pid == paperID {
-						return assets.ErrNotFound("记录不存在")
-					}
-					continue
-				}
-				return perr
+		for _, pid := range sortedPIDs {
+			if lp, ok := lockedPapers[pid]; ok {
+				times = append(times, lp.UpdatedAt)
 			}
-			lockedPapers[pid] = lp
-			times = append(times, lp.UpdatedAt)
 		}
-		livePaper := lockedPapers[paperID]
+		livePaper, ok := lockedPapers[paperID]
+		if !ok {
+			return assets.ErrNotFound("记录不存在")
+		}
 		if err := requireOwnerOrAdmin(actor, livePaper.OwnerID); err != nil {
 			return err
 		}
@@ -306,6 +316,13 @@ func (s *Service) commitRedrawPaperQuestionTx(
 				return errLockOrderRetry
 			}
 		}
+		if isDestructiveRedraw(lq.PoolStatus, lq.FigureKind, lq.FigureSvg, lq.ReviewedSvgHash, redrawn.FigureKind) {
+			if terminal, terr := isPaperSetTerminal(opCtx, tx, sortedPIDs); terr != nil {
+				return terr
+			} else if terminal {
+				return assets.ErrConflict(errTerminalRedrawMsg)
+			}
+		}
 
 		lockedTarget, err := qtx.LockPaperQuestionsByIDs(opCtx, []string{pqID})
 		if err != nil {
@@ -322,13 +339,14 @@ func (s *Service) commitRedrawPaperQuestionTx(
 		svg, tikz := redrawn.FigureSvg, redrawn.FigureTikz
 		nextPoolStatus := resolveRedrawnPoolStatus(lq, redrawn, lockedPapers)
 
-		if _, err := qtx.UpdateQuestionRedrawFields(opCtx, sqlcgen.UpdateQuestionRedrawFieldsParams{
+		updatedQ, err := qtx.UpdateQuestionRedrawFields(opCtx, sqlcgen.UpdateQuestionRedrawFieldsParams{
 			ID: qid, FigureSvg: &svg, FigureTikz: &tikz, DiagramSpec: redrawn.DiagramSpec,
 			FigureKind: redrawn.FigureKind, FigureMode: "svg", UpdatedAt: stamp, PoolStatus: nextPoolStatus,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
-		if err := syncRedrawToPapersAndMistakesTx(opCtx, qtx, qid, lq.OwnerID, lockedPapers, redrawn, stamp); err != nil {
+		if err := syncRedrawToPapersAndMistakesTx(opCtx, tx, qtx, updatedQ, lockedPapers, stamp); err != nil {
 			return err
 		}
 		savedRow, err := qtx.GetPaperQuestionByID(opCtx, pqID)
@@ -365,6 +383,10 @@ func resolveRedrawnPoolStatus(
 		}
 	}
 	svg, tikz := redrawn.FigureSvg, redrawn.FigureTikz
+	var revHash *string
+	if svg == derefTrim(liveQ.FigureSvg) {
+		revHash = liveQ.ReviewedSvgHash
+	}
 	specTrim := bytes.TrimSpace(redrawn.DiagramSpec)
 	return figures.ResolvePoolStatusAfterFigureUpdate(figures.FigureStatusInput{
 		CurrentPoolStatus: liveQ.PoolStatus,
@@ -376,7 +398,10 @@ func resolveRedrawnPoolStatus(
 		FigureImageKey:    liveQ.FigureImageKey,
 		FigureSvg:         &svg,
 		FigureTikz:        &tikz,
+		ReviewedSvgHash:   revHash,
 		HasDiagramSpec:    len(specTrim) > 0 && !bytes.Equal(specTrim, []byte("null")),
+		HasAnswerConflict: liveQ.HasAnswerConflict,
+		MathWitnessStatus: liveQ.MathWitnessStatus,
 		StructuredOptions: opts,
 		Parts:             decodePartsJSON(liveQ.Parts),
 		OnlyDraftPapers:   onlyDraft,

@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/riverqueue/river"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 )
 
 // IndexVectorsArgs is the cross-module River job contract for asynchronous vector indexing.
@@ -89,38 +90,39 @@ type PoolQuestionView struct {
 	Summary     bool         `json:"summary,omitempty"`
 	Occurrences []Occurrence `json:"occurrences,omitempty"`
 	classificationView
-	ID                 string             `json:"id"`
-	OwnerID            string             `json:"ownerId"`
-	PoolStatus         string             `json:"poolStatus"`
-	Subject            string             `json:"subject"`
-	Kind               string             `json:"kind"`
-	DefaultMaxScore    float64            `json:"defaultMaxScore"`
-	StemLatex          string             `json:"stemLatex"`
-	OptionsJson        []string           `json:"optionsJson"`
-	StructuredOptions  []StructuredOption `json:"structuredOptions"`
-	OptionLayout       string             `json:"optionLayout"`
-	Parts              []QuestionPart     `json:"parts"`
-	AnswerLatex        string             `json:"answerLatex"`
-	AnalysisLatex      string             `json:"analysisLatex"`
-	AnswerSource       string             `json:"answerSource"`
-	FigureKind         string             `json:"figureKind"`
-	DiagramSpec        json.RawMessage    `json:"diagramSpec"`
-	FigureSvg          *string            `json:"figureSvg"`
-	FigureTikz         *string            `json:"figureTikz"`
-	FigureCaption      *string            `json:"figureCaption"`
-	FigureImageKey     *string            `json:"figureImageKey"`
-	FigureMode         string             `json:"figureMode"`
-	KnowledgePoints    []string           `json:"knowledgePoints"`
-	Rubric             []RubricItem       `json:"rubric"`
-	ContentFingerprint string             `json:"contentFingerprint"`
-	VariantOfID        *string            `json:"variantOfId"`
-	UsageCount         int                `json:"usageCount"`
-	NormalizedText     string             `json:"normalizedText"`
-	EmbeddingSpace     string             `json:"embeddingSpace"`
-	HasEmbedding       bool               `json:"hasEmbedding"`
-	CreatedAt          string             `json:"createdAt"`
-	UpdatedAt          string             `json:"updatedAt"`
-	MatchMeta          *MatchMeta         `json:"matchMeta,omitempty"`
+	ID                 string                          `json:"id"`
+	OwnerID            string                          `json:"ownerId"`
+	PoolStatus         string                          `json:"poolStatus"`
+	Readiness          *domainpolicy.QuestionReadiness `json:"readiness,omitempty"`
+	Subject            string                          `json:"subject"`
+	Kind               string                          `json:"kind"`
+	DefaultMaxScore    float64                         `json:"defaultMaxScore"`
+	StemLatex          string                          `json:"stemLatex"`
+	OptionsJson        []string                        `json:"optionsJson"`
+	StructuredOptions  []StructuredOption              `json:"structuredOptions"`
+	OptionLayout       string                          `json:"optionLayout"`
+	Parts              []QuestionPart                  `json:"parts"`
+	AnswerLatex        string                          `json:"answerLatex"`
+	AnalysisLatex      string                          `json:"analysisLatex"`
+	AnswerSource       string                          `json:"answerSource"`
+	FigureKind         string                          `json:"figureKind"`
+	DiagramSpec        json.RawMessage                 `json:"diagramSpec"`
+	FigureSvg          *string                         `json:"figureSvg"`
+	FigureTikz         *string                         `json:"figureTikz"`
+	FigureCaption      *string                         `json:"figureCaption"`
+	FigureImageKey     *string                         `json:"figureImageKey"`
+	FigureMode         string                          `json:"figureMode"`
+	KnowledgePoints    []string                        `json:"knowledgePoints"`
+	Rubric             []RubricItem                    `json:"rubric"`
+	ContentFingerprint string                          `json:"contentFingerprint"`
+	VariantOfID        *string                         `json:"variantOfId"`
+	UsageCount         int                             `json:"usageCount"`
+	NormalizedText     string                          `json:"normalizedText"`
+	EmbeddingSpace     string                          `json:"embeddingSpace"`
+	HasEmbedding       bool                            `json:"hasEmbedding"`
+	CreatedAt          string                          `json:"createdAt"`
+	UpdatedAt          string                          `json:"updatedAt"`
+	MatchMeta          *MatchMeta                      `json:"matchMeta,omitempty"`
 }
 
 // PaperRefView describes a paper slot referencing a pool question.
@@ -157,38 +159,41 @@ type ListPoolQuestionsResponse struct {
 
 // PaperQuestionView matches stripEmbedding(PaperQuestion) + matchMeta for POST /api/questions/search.
 type PaperQuestionView struct {
-	Occurrences       []Occurrence       `json:"occurrences,omitempty"`
-	ID                string             `json:"id"`
-	PaperID           string             `json:"paperId"`
-	OwnerID           string             `json:"ownerId"`
-	QuestionID        *string            `json:"questionId"`
-	OrderIndex        int                `json:"orderIndex"`
-	No                string             `json:"no"`
-	Kind              string             `json:"kind"`
-	MaxScore          float64            `json:"maxScore"`
-	StemLatex         string             `json:"stemLatex"`
-	OptionsJson       []string           `json:"optionsJson"`
-	StructuredOptions []StructuredOption `json:"structuredOptions"`
-	OptionLayout      string             `json:"optionLayout"`
-	Parts             []QuestionPart     `json:"parts"`
-	AnswerLatex       string             `json:"answerLatex"`
-	AnalysisLatex     string             `json:"analysisLatex"`
-	AnswerSource      string             `json:"answerSource"`
-	FigureKind        string             `json:"figureKind"`
-	DiagramSpec       json.RawMessage    `json:"diagramSpec"`
-	FigureSvg         *string            `json:"figureSvg"`
-	FigureTikz        *string            `json:"figureTikz"`
-	FigureCaption     *string            `json:"figureCaption"`
-	FigureImageKey    *string            `json:"figureImageKey"`
-	FigureMode        string             `json:"figureMode"`
-	KnowledgePoints   []string           `json:"knowledgePoints"`
-	Rubric            []RubricItem       `json:"rubric"`
-	NormalizedText    string             `json:"normalizedText"`
-	EmbeddingSpace    string             `json:"embeddingSpace"`
-	HasEmbedding      bool               `json:"hasEmbedding"`
-	CreatedAt         string             `json:"createdAt"`
-	UpdatedAt         string             `json:"updatedAt"`
-	MatchMeta         *MatchMeta         `json:"matchMeta,omitempty"`
+	Occurrences       []Occurrence                    `json:"occurrences,omitempty"`
+	ID                string                          `json:"id"`
+	PaperID           string                          `json:"paperId"`
+	OwnerID           string                          `json:"ownerId"`
+	QuestionID        *string                         `json:"questionId"`
+	OrderIndex        int                             `json:"orderIndex"`
+	SourcePage        *int                            `json:"sourcePage,omitempty"`
+	PoolStatus        string                          `json:"poolStatus,omitempty"`
+	Readiness         *domainpolicy.QuestionReadiness `json:"readiness,omitempty"`
+	No                string                          `json:"no"`
+	Kind              string                          `json:"kind"`
+	MaxScore          float64                         `json:"maxScore"`
+	StemLatex         string                          `json:"stemLatex"`
+	OptionsJson       []string                        `json:"optionsJson"`
+	StructuredOptions []StructuredOption              `json:"structuredOptions"`
+	OptionLayout      string                          `json:"optionLayout"`
+	Parts             []QuestionPart                  `json:"parts"`
+	AnswerLatex       string                          `json:"answerLatex"`
+	AnalysisLatex     string                          `json:"analysisLatex"`
+	AnswerSource      string                          `json:"answerSource"`
+	FigureKind        string                          `json:"figureKind"`
+	DiagramSpec       json.RawMessage                 `json:"diagramSpec"`
+	FigureSvg         *string                         `json:"figureSvg"`
+	FigureTikz        *string                         `json:"figureTikz"`
+	FigureCaption     *string                         `json:"figureCaption"`
+	FigureImageKey    *string                         `json:"figureImageKey"`
+	FigureMode        string                          `json:"figureMode"`
+	KnowledgePoints   []string                        `json:"knowledgePoints"`
+	Rubric            []RubricItem                    `json:"rubric"`
+	NormalizedText    string                          `json:"normalizedText"`
+	EmbeddingSpace    string                          `json:"embeddingSpace"`
+	HasEmbedding      bool                            `json:"hasEmbedding"`
+	CreatedAt         string                          `json:"createdAt"`
+	UpdatedAt         string                          `json:"updatedAt"`
+	MatchMeta         *MatchMeta                      `json:"matchMeta,omitempty"`
 }
 
 // DeletePreviewPaperRef matches QuestionDeletePreviewPaperRef.

@@ -160,6 +160,7 @@ func (s *Service) handleGetPaper(w http.ResponseWriter, r *http.Request) error {
 			qv.SourcePage = &pg
 		}
 		qv.PoolStatus = q.PoolStatus
+		attachPaperQuestionReadiness(&qv, q.ReviewedSvgHash, q.HasAnswerConflict, q.MathWitnessStatus, q.IsPlaceholderStem)
 		views = append(views, qv)
 	}
 	qCount := len(views)

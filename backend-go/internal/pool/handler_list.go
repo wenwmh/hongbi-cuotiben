@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
 )
 
@@ -266,10 +267,12 @@ func (s *Service) handleVerifyQuestion(w http.ResponseWriter, r *http.Request) e
 		}
 		liveOpts := parseStructuredOptionsJSON(live.StructuredOptions)
 		liveParts := parsePartsJSON(live.Parts)
+		pendingVec := domainpolicy.PendingVectorReview(live.FigureKind, derefStr(live.FigureSvg), live.ReviewedSvgHash)
 		if msg := checkQuestionVerifyReadiness(
 			live.StemLatex, live.AnalysisLatex, live.FigureKind, live.OptionLayout,
 			live.FigureImageKey, live.FigureSvg, live.FigureTikz,
 			hasNonNullJSONBytes(live.DiagramSpec), liveOpts, liveParts, false,
+			live.HasAnswerConflict, live.MathWitnessStatus, pendingVec,
 		); msg != "" {
 			return PoolQuestionView{}, errConflict(msg)
 		}
@@ -295,10 +298,14 @@ func (s *Service) handleVerifyQuestion(w http.ResponseWriter, r *http.Request) e
 			for i, it := range linkedItems {
 				linkedSlotIDs[i] = it.ID
 			}
-			if err := s.syncLinkedMistakesTx(r.Context(), qtx, errataSyncParams{
-				Updated:     out,
-				Stamp:       stamp,
-				RetiredKeys: make(map[string]struct{}),
+			if err := s.syncLinkedMistakesTx(r.Context(), tx, errataSyncParams{
+				Updated:           out,
+				HasAnswerConflict: updated.HasAnswerConflict,
+				MathWitnessStatus: updated.MathWitnessStatus,
+				IsPlaceholderStem: updated.IsPlaceholderStem,
+				PartsRaw:          updated.Parts,
+				Stamp:             stamp,
+				RetiredKeys:       make(map[string]struct{}),
 			}, linkedSlotIDs); err != nil {
 				return PoolQuestionView{}, err
 			}

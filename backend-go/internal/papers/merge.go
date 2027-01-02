@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -193,23 +194,36 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 		}
 		stamp := nextUpdatedAt(s.now(), times...)
 
-		if (ansSrc == "teacher" || ansSrc == "official") && paperConfirmBlockerForFields(normStem, targetNo, mergedAna, mergedParts) != "" {
+		if (ansSrc == "teacher" || ansSrc == "official") && paperConfirmBlockerForFields(normStem, targetNo, mergedAna, mergedParts, mc.hasAnswerConflict, mc.mathWitnessStatus) != "" {
 			ansSrc = "none"
 		}
+		mergedIsPlaceholder := domainpolicy.HasPlaceholderStem(normStem, targetNo, mustJSON(mergedParts))
+		mergedTrust := editedTrustFields{
+			difficulty:        mc.difficulty,
+			assessmentSource:  mc.assessmentSource,
+			reviewedSvgHash:   mc.reviewedSvgHash,
+			hasAnswerConflict: mc.hasAnswerConflict,
+			mathWitnessStatus: mc.mathWitnessStatus,
+			isPlaceholderStem: mergedIsPlaceholder,
+			mergeDiagnostics:  mc.mergeDiagnostics,
+		}
 		mergedPoolStatus := resolvePaperPoolStatus(paperPoolStatusInput{
-			SourceKind:     livePaper.SourceKind,
-			No:             targetNo,
-			StemLatex:      normStem,
-			OptionLayout:   normLayout,
-			AnalysisLatex:  mergedAna,
-			AnswerSource:   ansSrc,
-			FigureKind:     figKind,
-			FigureImageKey: figImg,
-			FigureSvg:      cleanSvg,
-			FigureTikz:     figTikz,
-			HasDiagramSpec: hasNonNullJSON(diagramSpec),
-			StructuredOpts: normStruct,
-			Parts:          mergedParts,
+			SourceKind:        livePaper.SourceKind,
+			No:                targetNo,
+			StemLatex:         normStem,
+			OptionLayout:      normLayout,
+			AnalysisLatex:     mergedAna,
+			AnswerSource:      ansSrc,
+			FigureKind:        figKind,
+			FigureImageKey:    figImg,
+			FigureSvg:         cleanSvg,
+			FigureTikz:        figTikz,
+			ReviewedSvgHash:   mc.reviewedSvgHash,
+			HasDiagramSpec:    hasNonNullJSON(diagramSpec),
+			HasAnswerConflict: mc.hasAnswerConflict,
+			MathWitnessStatus: mc.mathWitnessStatus,
+			StructuredOpts:    normStruct,
+			Parts:             mergedParts,
 		})
 		mergedQID := first.QuestionID
 		var mergedPoolUp *sqlcgen.UpsertQuestionRow
@@ -235,6 +249,10 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 					ContentFingerprint: fp, VariantOfID: oldPool.VariantOfID, UsageCount: oldPool.UsageCount,
 					NormalizedText: normText, Column28: embVec, EmbeddingSpace: embSpace,
 					CreatedAt: oldPool.CreatedAt, UpdatedAt: nextUpdatedAt(stamp, oldPool.UpdatedAt), Column32: textUnchanged,
+					Difficulty: mergedTrust.difficulty, AssessmentSource: mergedTrust.assessmentSource,
+					ReviewedSvgHash: mergedTrust.reviewedSvgHash, HasAnswerConflict: mergedTrust.hasAnswerConflict,
+					Column37: mergedTrust.mathWitnessStatus, IsPlaceholderStem: mergedTrust.isPlaceholderStem,
+					Column39: nonEmptyJSONArray(mergedTrust.mergeDiagnostics),
 				})
 				if err != nil {
 					return mergeOutcome{}, err
@@ -249,7 +267,7 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 					r.Context(), qtx, livePaper.OwnerID, livePaper.Subject, livePaper.SourceKind,
 					first.Kind, resolvedMaxScore, normStem, normJSON, normStruct, normLayout, mergedParts,
 					mergedAns, mergedAna, ansSrc, figKind, diagramSpec, cleanSvg, figTikz, figCap, figImg, figMode,
-					mergedKP, combinedRubric, fp, normText, embVec, embSpace, stamp, lockedQsMap,
+					mergedKP, combinedRubric, fp, normText, embVec, embSpace, stamp, mergedTrust, lockedQsMap,
 				)
 				if err != nil {
 					return mergeOutcome{}, err
@@ -337,7 +355,7 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 		}
 		// Table 8 (mistakes) ALWAYS LAST!
 		if mergedPoolUp != nil {
-			if err := syncLinkedMistakesTx(r.Context(), qtx, *mergedPoolUp, []string{first.ID}, stamp, make(map[string]struct{}), autoEmbed); err != nil {
+			if err := syncLinkedMistakesTx(r.Context(), tx, *mergedPoolUp, []string{first.ID}, stamp, make(map[string]struct{}), autoEmbed); err != nil {
 				return mergeOutcome{}, err
 			}
 		}

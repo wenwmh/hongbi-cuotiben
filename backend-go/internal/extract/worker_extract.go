@@ -96,6 +96,12 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 	q := sqlcgen.New(w.Pool)
 	procToken := uuid.NewString()
 
+	if terminal, terr := isPaperSetTerminal(ctx, w.Pool, []string{paperID}); terr != nil {
+		return terr
+	} else if terminal {
+		return nil
+	}
+
 	claimed, runID, ok, err := w.claimPaperForRun(ctx, paperID, expectedRunID, procToken)
 	if err != nil {
 		return err
@@ -135,7 +141,7 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 		w.cleanupUnreferencedFigureKeys(cleanupCtx, paperID, writtenFigureKeys)
 		writtenFigureKeys = nil
 
-		if errors.Is(runErr, errExtractRunSuperseded) {
+		if errors.Is(runErr, errExtractRunSuperseded) || errors.Is(runErr, errExtractPaperTerminal) {
 			return nil
 		}
 		if isTransientExtractDBErr(runErr) {

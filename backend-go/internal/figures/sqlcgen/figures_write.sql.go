@@ -42,7 +42,7 @@ func (q *Queries) DeleteSpatialRegionsOnPaper(ctx context.Context, arg DeleteSpa
 
 const getPaperQuestionViewRow = `-- name: GetPaperQuestionViewRow :one
 SELECT
-  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.source_page, pi.no, q.kind, pi.max_score,
   q.pool_status,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
@@ -52,6 +52,7 @@ SELECT
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, q.embedding_space,
   (q.embedding IS NOT NULL OR q.embedding_space <> '') AS has_embedding,
+  q.reviewed_svg_hash, q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem,
   pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
@@ -64,6 +65,7 @@ type GetPaperQuestionViewRowRow struct {
 	OwnerID           string
 	QuestionID        string
 	OrderIndex        int32
+	SourcePage        *int32
 	No                string
 	Kind              string
 	MaxScore          float64
@@ -88,6 +90,10 @@ type GetPaperQuestionViewRowRow struct {
 	NormalizedText    string
 	EmbeddingSpace    string
 	HasEmbedding      *bool
+	ReviewedSvgHash   *string
+	HasAnswerConflict bool
+	MathWitnessStatus string
+	IsPlaceholderStem bool
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -101,6 +107,7 @@ func (q *Queries) GetPaperQuestionViewRow(ctx context.Context, id string) (GetPa
 		&i.OwnerID,
 		&i.QuestionID,
 		&i.OrderIndex,
+		&i.SourcePage,
 		&i.No,
 		&i.Kind,
 		&i.MaxScore,
@@ -125,65 +132,67 @@ func (q *Queries) GetPaperQuestionViewRow(ctx context.Context, id string) (GetPa
 		&i.NormalizedText,
 		&i.EmbeddingSpace,
 		&i.HasEmbedding,
+		&i.ReviewedSvgHash,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
 }
 
-const lockLinkedMistakes = `-- name: LockLinkedMistakes :many
-SELECT
-  m.id,
-  m.question_id,
-  m.paper_question_id,
-  m.question_result_id,
-  m.figure_image_key,
-  m.figure_svg,
-  m.updated_at,
-  qr.question_id AS result_question_id
-FROM mistakes m
-LEFT JOIN question_results qr ON qr.id = m.question_result_id
-WHERE ($1::text <> '' AND m.question_id = $1)
-   OR (cardinality($2::text[]) > 0 AND m.paper_question_id = ANY($2::text[]))
-ORDER BY m.id COLLATE "C" ASC
-FOR UPDATE OF m
+const listBatchIDsByPaperIDs = `-- name: ListBatchIDsByPaperIDs :many
+SELECT id::text AS id
+FROM batches
+WHERE paper_id = ANY($1::text[])
+ORDER BY id COLLATE "C" ASC
 `
 
-type LockLinkedMistakesParams struct {
-	Column1 string
-	Column2 []string
-}
-
-type LockLinkedMistakesRow struct {
-	ID               string
-	QuestionID       *string
-	PaperQuestionID  *string
-	QuestionResultID *string
-	FigureImageKey   *string
-	FigureSvg        *string
-	UpdatedAt        time.Time
-	ResultQuestionID *string
-}
-
-func (q *Queries) LockLinkedMistakes(ctx context.Context, arg LockLinkedMistakesParams) ([]LockLinkedMistakesRow, error) {
-	rows, err := q.db.Query(ctx, lockLinkedMistakes, arg.Column1, arg.Column2)
+func (q *Queries) ListBatchIDsByPaperIDs(ctx context.Context, dollar_1 []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listBatchIDsByPaperIDs, dollar_1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []LockLinkedMistakesRow{}
+	items := []string{}
 	for rows.Next() {
-		var i LockLinkedMistakesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.QuestionID,
-			&i.PaperQuestionID,
-			&i.QuestionResultID,
-			&i.FigureImageKey,
-			&i.FigureSvg,
-			&i.UpdatedAt,
-			&i.ResultQuestionID,
-		); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockBatchesByIDs = `-- name: LockBatchesByIDs :many
+SELECT id, paper_id, published
+FROM batches
+WHERE id = ANY($1::text[])
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE
+`
+
+type LockBatchesByIDsRow struct {
+	ID        string
+	PaperID   *string
+	Published bool
+}
+
+func (q *Queries) LockBatchesByIDs(ctx context.Context, dollar_1 []string) ([]LockBatchesByIDsRow, error) {
+	rows, err := q.db.Query(ctx, lockBatchesByIDs, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockBatchesByIDsRow{}
+	for rows.Next() {
+		var i LockBatchesByIDsRow
+		if err := rows.Scan(&i.ID, &i.PaperID, &i.Published); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -327,7 +336,9 @@ SELECT
   id, owner_id, pool_status, kind, stem_latex, options_json, structured_options, option_layout, parts,
   analysis_latex, answer_source,
   figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption, figure_image_key,
-  figure_mode, content_fingerprint, updated_at
+  figure_mode, content_fingerprint, normalized_text,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem,
+  updated_at
 FROM questions
 WHERE id = $1
 FOR UPDATE
@@ -353,6 +364,11 @@ type LockQuestionByIDRow struct {
 	FigureImageKey     *string
 	FigureMode         string
 	ContentFingerprint string
+	NormalizedText     string
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
 	UpdatedAt          time.Time
 }
 
@@ -379,28 +395,14 @@ func (q *Queries) LockQuestionByID(ctx context.Context, id string) (LockQuestion
 		&i.FigureImageKey,
 		&i.FigureMode,
 		&i.ContentFingerprint,
+		&i.NormalizedText,
+		&i.ReviewedSvgHash,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const touchMistakeUpdatedAt = `-- name: TouchMistakeUpdatedAt :exec
-UPDATE mistakes
-SET
-  question_id = COALESCE(NULLIF($2::text, ''), question_id),
-  updated_at = $3
-WHERE id = $1
-`
-
-type TouchMistakeUpdatedAtParams struct {
-	ID        string
-	Column2   string
-	UpdatedAt time.Time
-}
-
-func (q *Queries) TouchMistakeUpdatedAt(ctx context.Context, arg TouchMistakeUpdatedAtParams) error {
-	_, err := q.db.Exec(ctx, touchMistakeUpdatedAt, arg.ID, arg.Column2, arg.UpdatedAt)
-	return err
 }
 
 const touchPaperItemUpdatedAt = `-- name: TouchPaperItemUpdatedAt :exec
@@ -432,38 +434,6 @@ type TouchPaperUpdatedAtParams struct {
 
 func (q *Queries) TouchPaperUpdatedAt(ctx context.Context, arg TouchPaperUpdatedAtParams) error {
 	_, err := q.db.Exec(ctx, touchPaperUpdatedAt, arg.ID, arg.UpdatedAt)
-	return err
-}
-
-const updateMistakeFigureFields = `-- name: UpdateMistakeFigureFields :exec
-UPDATE mistakes
-SET
-  question_id = COALESCE(NULLIF($2::text, ''), question_id),
-  figure_image_key = $3,
-  figure_svg = $4,
-  figure_mode = $5,
-  updated_at = $6
-WHERE id = $1
-`
-
-type UpdateMistakeFigureFieldsParams struct {
-	ID             string
-	Column2        string
-	FigureImageKey *string
-	FigureSvg      *string
-	FigureMode     string
-	UpdatedAt      time.Time
-}
-
-func (q *Queries) UpdateMistakeFigureFields(ctx context.Context, arg UpdateMistakeFigureFieldsParams) error {
-	_, err := q.db.Exec(ctx, updateMistakeFigureFields,
-		arg.ID,
-		arg.Column2,
-		arg.FigureImageKey,
-		arg.FigureSvg,
-		arg.FigureMode,
-		arg.UpdatedAt,
-	)
 	return err
 }
 

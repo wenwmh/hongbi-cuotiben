@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -218,21 +219,28 @@ func findOrCreatePoolQuestionPrelockedTx(
 	answerLatex, analysisLatex, answerSource, figureKind string, diagramSpec []byte,
 	figSvg, figTikz, figCap, figImgKey *string, figMode string, kp []string, rubric []RubricItem,
 	fp, normText, embVec, embSpace string, at time.Time,
+	trust editedTrustFields,
 	prelocked map[string]sqlcgen.LockQuestionsByIDsRow,
 ) (sqlcgen.LockQuestionsByIDsRow, bool, error) {
+	partsNonNil := nonNilParts(parts)
+	mw := normalizeMathWitnessStatus(trust.mathWitnessStatus)
+	isPlaceholder := trust.isPlaceholderStem || domainpolicy.HasPlaceholderStem(stemLatex, "", mustJSON(partsNonNil))
 	poolStatus := resolvePaperPoolStatus(paperPoolStatusInput{
-		SourceKind:     sourceKind,
-		StemLatex:      stemLatex,
-		OptionLayout:   optLayout,
-		AnalysisLatex:  analysisLatex,
-		AnswerSource:   answerSource,
-		FigureKind:     figureKind,
-		FigureImageKey: figImgKey,
-		FigureSvg:      figSvg,
-		FigureTikz:     figTikz,
-		HasDiagramSpec: hasNonNullJSON(diagramSpec),
-		StructuredOpts: structOpts,
-		Parts:          nonNilParts(parts),
+		SourceKind:        sourceKind,
+		StemLatex:         stemLatex,
+		OptionLayout:      optLayout,
+		AnalysisLatex:     analysisLatex,
+		AnswerSource:      answerSource,
+		FigureKind:        figureKind,
+		FigureImageKey:    figImgKey,
+		FigureSvg:         figSvg,
+		FigureTikz:        figTikz,
+		ReviewedSvgHash:   trust.reviewedSvgHash,
+		HasDiagramSpec:    hasNonNullJSON(diagramSpec),
+		HasAnswerConflict: trust.hasAnswerConflict,
+		MathWitnessStatus: mw,
+		StructuredOpts:    structOpts,
+		Parts:             partsNonNil,
 	})
 	if fp != "" && poolStatus == "verified" {
 		var candIDs []string
@@ -262,12 +270,15 @@ func findOrCreatePoolQuestionPrelockedTx(
 		ID: uuid.NewString(), OwnerID: ownerID, PoolStatus: poolStatus, Subject: subject,
 		Kind: kind, DefaultMaxScore: maxScore, StemLatex: stemLatex,
 		OptionsJson: mustJSON(optsJSON), StructuredOptions: mustJSON(structOpts), OptionLayout: optLayout,
-		Parts: mustJSON(nonNilParts(parts)), AnswerLatex: answerLatex, AnalysisLatex: analysisLatex,
+		Parts: mustJSON(partsNonNil), AnswerLatex: answerLatex, AnalysisLatex: analysisLatex,
 		AnswerSource: answerSource, FigureKind: figureKind, DiagramSpec: diagramSpec,
 		FigureSvg: figSvg, FigureTikz: figTikz, FigureCaption: figCap, FigureImageKey: figImgKey,
 		FigureMode: figMode, KnowledgePoints: mustJSON(nonNilStrings(kp)), Rubric: mustJSON(nonNilRubric(rubric)),
 		ContentFingerprint: fp, VariantOfID: nil, UsageCount: 1, NormalizedText: normText,
 		Column28: embVec, EmbeddingSpace: embSpace, CreatedAt: at, UpdatedAt: at, Column32: false,
+		Difficulty: trust.difficulty, AssessmentSource: trust.assessmentSource,
+		ReviewedSvgHash: trust.reviewedSvgHash, HasAnswerConflict: trust.hasAnswerConflict,
+		Column37: mw, IsPlaceholderStem: isPlaceholder, Column39: nonEmptyJSONArray(trust.mergeDiagnostics),
 	})
 	if err != nil {
 		return sqlcgen.LockQuestionsByIDsRow{}, false, err
@@ -288,5 +299,8 @@ func upsertedQuestionToLockRow(u sqlcgen.UpsertQuestionRow) sqlcgen.LockQuestion
 		KnowledgePoints: u.KnowledgePoints, Rubric: u.Rubric, ContentFingerprint: u.ContentFingerprint,
 		VariantOfID: u.VariantOfID, UsageCount: u.UsageCount, NormalizedText: u.NormalizedText,
 		HasEmbedding: u.HasEmbedding, EmbeddingSpace: u.EmbeddingSpace, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt,
+		Difficulty: u.Difficulty, AssessmentSource: u.AssessmentSource, ReviewedSvgHash: u.ReviewedSvgHash,
+		HasAnswerConflict: u.HasAnswerConflict, MathWitnessStatus: u.MathWitnessStatus,
+		IsPlaceholderStem: u.IsPlaceholderStem, MergeDiagnostics: u.MergeDiagnostics,
 	}
 }

@@ -127,6 +127,12 @@ func (s *Service) runFigureMutationTxOnce(ctx context.Context, req figureMutatio
 	}
 	sortedPaperIDs := sortedKeys(lockedPaperIDs)
 
+	// Global 12-table lock order: #2 batches -> #3 papers -> #4 questions -> #10 paper_items -> ... -> #12 mistakes.
+	lockedBatchIDs, knownBatches, err := lockBatchesForPapersTx(ctx, qtx, sortedPaperIDs)
+	if err != nil {
+		return nil, err
+	}
+
 	var livePaper sqlcgen.LockPaperByIDRow
 	var foundLivePaper bool
 	lockedPapers := make(map[string]sqlcgen.LockPaperByIDRow, len(sortedPaperIDs))
@@ -170,6 +176,12 @@ func (s *Service) runFigureMutationTxOnce(ctx context.Context, req figureMutatio
 	}
 	if livePaper.Status != "done" {
 		return nil, assets.ErrConflict("试卷尚未完成")
+	}
+	if err := recheckBatchesForPapersTx(ctx, qtx, sortedPaperIDs, knownBatches); err != nil {
+		return nil, err
+	}
+	if err := checkTerminalBatchGuardTx(ctx, tx, lockedBatchIDs, req); err != nil {
+		return nil, err
 	}
 
 	pqIDsToLock := map[string]struct{}{req.PaperQuestionID: {}}
@@ -268,6 +280,9 @@ func (s *Service) runFigureMutationTxOnce(ctx context.Context, req figureMutatio
 			FigureImageKey:    patch.figureImageKey,
 			FigureSvg:         patch.figureSvg,
 			FigureTikz:        patch.figureTikz,
+			ReviewedSvgHash:   livePoolQ.ReviewedSvgHash,
+			HasAnswerConflict: livePoolQ.HasAnswerConflict,
+			MathWitnessStatus: livePoolQ.MathWitnessStatus,
 			HasDiagramSpec:    hasNonNullJSONBytes(patch.diagramSpec),
 			StructuredOptions: parsedOpts,
 			Parts:             parsedParts,
@@ -326,14 +341,14 @@ func (s *Service) runFigureMutationTxOnce(ctx context.Context, req figureMutatio
 		}
 	}
 
-	// 7. Lock and sync linked mistakes in COLLATE "C" order, protecting forked variants (linked-mistakes.ts).
-	if err := syncLinkedMistakesTx(ctx, qtx, preQID, affectedPQIDs, req, stamp, addRetired); err != nil {
+	// 7. Sync 0015 document_pages + spatial_regions + sibling pruning + quality audit BEFORE #12 mistakes!
+	srView, qa, err := syncSpatialRegionsTx(ctx, qtx, livePaper.ID, updatedTargetPQ, lockedPQs, req, stamp)
+	if err != nil {
 		return nil, err
 	}
 
-	// 8. Sync 0015 document_pages + spatial_regions + sibling pruning + quality audit.
-	srView, qa, err := syncSpatialRegionsTx(ctx, qtx, livePaper.ID, updatedTargetPQ, lockedPQs, req, stamp)
-	if err != nil {
+	// 8. Table #12 mistakes ALWAYS LAST via single transactional mistakesync kernel!
+	if err := syncLinkedMistakesTx(ctx, tx, updatedTargetPQ, affectedPQIDs, req, stamp, addRetired); err != nil {
 		return nil, err
 	}
 

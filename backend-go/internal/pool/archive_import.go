@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
 )
@@ -159,15 +160,19 @@ func (s *Service) insertArchiveQuestion(ctx context.Context, tx pgx.Tx, owner, i
 		hasNonNullJSONBytes(f.DiagramSpec), n.StructuredOptions, n.Parts,
 	)
 	stamp := s.nowFn()
+	partsRaw := marshalJSONArray(f.Parts)
 	_, err = s.q.WithTx(tx).InsertQuestion(ctx, sqlcgen.InsertQuestionParams{
 		ID: id, OwnerID: owner, PoolStatus: finalStatus, Subject: f.Subject, Kind: f.Kind, DefaultMaxScore: f.DefaultMaxScore,
 		// Preserve legacy option groups even when their parent was tagged written.
 		StemLatex: f.StemLatex, OptionsJson: marshalJSONArray(f.OptionsJSON), StructuredOptions: marshalJSONArray(f.StructuredOptions),
-		OptionLayout: f.OptionLayout, Parts: marshalJSONArray(f.Parts), AnswerLatex: f.AnswerLatex, AnalysisLatex: f.AnalysisLatex,
+		OptionLayout: f.OptionLayout, Parts: partsRaw, AnswerLatex: f.AnswerLatex, AnalysisLatex: f.AnalysisLatex,
 		AnswerSource: f.AnswerSource, FigureKind: f.FigureKind, FigureSvg: n.FigureSvg, FigureImageKey: q.FigureImageKey,
 		FigureCaption: f.FigureCaption, FigureMode: f.FigureMode, KnowledgePoints: marshalJSONArray(f.KnowledgePoints),
 		Rubric: marshalJSONArray(f.Rubric), ContentFingerprint: n.ContentFingerprint, NormalizedText: n.NormalizedText,
 		CreatedAt: stamp, UpdatedAt: stamp,
+		HasAnswerConflict: false, Column33: "not_applicable",
+		IsPlaceholderStem: domainpolicy.HasPlaceholderStem(f.StemLatex, "", partsRaw),
+		Column35:          []byte("[]"),
 	})
 	if err != nil {
 		return "", err

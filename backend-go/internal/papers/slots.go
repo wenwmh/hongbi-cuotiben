@@ -35,6 +35,7 @@ func writeSlotTx(
 		at, at,
 	)
 	qv.PoolStatus = q.PoolStatus
+	attachPaperQuestionReadiness(&qv, q.ReviewedSvgHash, q.HasAnswerConflict, q.MathWitnessStatus, q.IsPlaceholderStem)
 	return qv, nil
 }
 
@@ -64,6 +65,7 @@ func writeSlotFromUpsertedTx(
 		at, at,
 	)
 	qv.PoolStatus = q.PoolStatus
+	attachPaperQuestionReadiness(&qv, q.ReviewedSvgHash, q.HasAnswerConflict, q.MathWitnessStatus, q.IsPlaceholderStem)
 	return qv, nil
 }
 

@@ -218,6 +218,7 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 	if len(parsedQs) == 0 {
 		return assets.ErrBadRequest("Word 文件未解析出有效题目")
 	}
+	VerifyDocxQuestionsShiftLeft(opCtx, s.py, parsedQs)
 
 	paperID := uuid.NewString()
 	title := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(req.Docx.Name, ".docx"), ".DOCX"))

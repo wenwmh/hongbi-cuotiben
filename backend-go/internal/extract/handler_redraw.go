@@ -180,6 +180,18 @@ func (s *Service) handleRedrawPaperQuestion(w http.ResponseWriter, r *http.Reque
 	if err != nil || poolQ.OwnerID != p.OwnerID {
 		return assets.ErrNotFound("题库原题不存在")
 	}
+	nextKind := resolveRedrawNextKind(poolQ.FigureKind, body.FigureKind)
+	if isDestructiveRedraw(poolQ.PoolStatus, poolQ.FigureKind, poolQ.FigureSvg, poolQ.ReviewedSvgHash, nextKind) {
+		linkedPIDs, lerr := s.q.ListLinkedPaperIDsForQuestion(r.Context(), poolQ.ID)
+		if lerr != nil {
+			return lerr
+		}
+		if terminal, terr := isPaperSetTerminal(r.Context(), s.pool, append(linkedPIDs, p.ID)); terr != nil {
+			return terr
+		} else if terminal {
+			return assets.ErrConflict(errTerminalRedrawMsg)
+		}
+	}
 	target := redrawTarget{
 		OwnerID: poolQ.OwnerID, StemLatex: poolQ.StemLatex, Parts: decodePartsJSON(poolQ.Parts),
 		FigureKind: poolQ.FigureKind, QuestionID: poolQ.ID, PaperID: p.ID, UpdatedAt: poolQ.UpdatedAt,
@@ -195,7 +207,12 @@ func (s *Service) handleRedrawPaperQuestion(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	assets.WriteJSON(w, http.StatusOK, pqViewFromRow(updatedPQ))
+	view := pqViewFromRow(updatedPQ)
+	var sp *int
+	if s.pool != nil && s.pool.QueryRow(r.Context(), `SELECT source_page FROM paper_items WHERE id = $1`, pqID).Scan(&sp) == nil && sp != nil && *sp >= 1 {
+		view.SourcePage = sp
+	}
+	assets.WriteJSON(w, http.StatusOK, view)
 	return nil
 }
 

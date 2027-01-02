@@ -148,6 +148,9 @@ func (s *Service) execRecropStemFigure(
 	if existingPQ.PaperID != paper.ID {
 		return assets.ErrNotFound("题目不存在")
 	}
+	if figurepolicy.VectorOnly(existingPQ.FigureKind) {
+		return assets.ErrConflict("数理配图仅允许矢量重绘")
+	}
 
 	pageRes, err := s.loadOrRenderPaperPage(r.Context(), paper, body.Page, "full")
 	if err != nil {
@@ -260,6 +263,9 @@ func (s *Service) handleRecropOptionFigure(w http.ResponseWriter, r *http.Reques
 	}
 	if existingPQ.PaperID != paper.ID {
 		return assets.ErrNotFound("题目不存在")
+	}
+	if figurepolicy.VectorOnly(existingPQ.FigureKind) {
+		return assets.ErrConflict("数理配图仅允许矢量重绘")
 	}
 
 	partID := strings.TrimSpace(body.PartID)

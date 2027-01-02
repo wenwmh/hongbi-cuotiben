@@ -126,14 +126,14 @@ func TestPG16_RedrawFigure_LiftsIncompleteAndAutoPromotesVerified(t *testing.T) 
 			wantStatus: "candidate",
 		},
 		{
-			name:       "incomplete teacher clean lifts directly to verified via pool redraw",
+			name:       "incomplete teacher clean lifts to candidate pending vector review via pool redraw",
 			paperID:    libPaperID,
 			viaPaper:   false,
 			poolStatus: "incomplete",
 			ansSource:  "teacher",
 			stem:       "已知正方形 EFGH，求周长",
 			analysis:   "四倍边长",
-			wantStatus: "verified",
+			wantStatus: "candidate",
 		},
 		{
 			name:       "incomplete official clean on draft-only paper stays candidate",

@@ -2,77 +2,38 @@ package papers
 
 import (
 	"encoding/json"
-	"regexp"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
-var (
-	reBarePlaceholderStem     = regexp.MustCompile(`^第\s*[^\s]{1,32}\s*题$`)
-	unresolvedAnalysisMarkers = []string{
-		"冲突待核",
-		"未经数值沙箱验证",
-	}
-	placeholderStemMarkers = []string{
-		"自由直批占位",
-		"纯答题卡占位",
-		"可在试卷校对台补全原题干",
-		"待补充原题干",
-	}
-)
-
 func isPlaceholderStem(stem, no string) bool {
-	s := strings.TrimSpace(stem)
-	if s == "" || s == "（Word 试卷内容）" || s == "(Word 试卷内容)" {
-		return true
-	}
-	if n := strings.TrimSpace(no); n != "" && s == "第 "+n+" 题" {
-		return true
-	}
-	if reBarePlaceholderStem.MatchString(s) {
-		return true
-	}
-	for _, marker := range placeholderStemMarkers {
-		if strings.Contains(s, marker) {
-			return true
-		}
-	}
-	return false
+	return domainpolicy.IsPlaceholderStem(stem, no)
 }
 
 func isPlaceholderPartStem(stem, partNo string) bool {
-	s := strings.TrimSpace(stem)
-	if s == "" {
-		return true
-	}
-	if n := strings.TrimSpace(partNo); n != "" && s == n {
-		return true
-	}
-	return isPlaceholderStem(s, partNo)
+	return domainpolicy.IsPlaceholderStem(stem, partNo)
 }
 
 func findUnresolvedAnalysisWarning(analysis string, parts []QuestionPart) string {
-	for _, marker := range unresolvedAnalysisMarkers {
-		if strings.Contains(analysis, marker) {
-			return marker
-		}
-		for _, p := range parts {
-			if strings.Contains(p.AnalysisLatex, marker) {
-				return marker
-			}
-		}
+	var partsJSON []byte
+	if len(parts) > 0 {
+		partsJSON = mustJSON(parts)
 	}
-	return ""
+	return domainpolicy.FindUnresolvedAnalysisWarning(analysis, partsJSON)
 }
 
 func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
-	return poolStatus != "verified" && answerSource != "official" && answerSource != "teacher"
+	return domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{
+		PoolStatus:   poolStatus,
+		AnswerSource: answerSource,
+	})
 }
 
-func paperConfirmBlockerForFields(stem, no, analysis string, parts []QuestionPart) string {
+func paperConfirmBlockerForFields(stem, no, analysis string, parts []QuestionPart, hasConflict bool, mathWitness string) string {
 	if isPlaceholderStem(stem, no) {
 		return "占位题缺少完整题干，请先补充原题内容后再确认参考答案"
 	}
@@ -81,6 +42,15 @@ func paperConfirmBlockerForFields(stem, no, analysis string, parts []QuestionPar
 			return "复合题小问缺少完整题干，请先补充原题内容后再确认参考答案"
 		}
 	}
+	if hasConflict {
+		return "题目存在未消解的答案冲突待核，请先核对修改答案与解析后再确认参考答案"
+	}
+	switch strings.ToLower(strings.TrimSpace(mathWitness)) {
+	case "falsified":
+		return "数值沙箱证伪了当前答案或定锚结论，请重新核定答案与解析后再确认参考答案"
+	case "unverified":
+		return "题目存在未经数值沙箱验证的结论，请先核对修改答案与解析后再确认参考答案"
+	}
 	if marker := findUnresolvedAnalysisWarning(analysis, parts); marker != "" {
 		return "题目解析仍包含未消解的 AI 告警标记（" + marker + "），请先核对并清除标记后再确认参考答案"
 	}
@@ -88,7 +58,7 @@ func paperConfirmBlockerForFields(stem, no, analysis string, parts []QuestionPar
 }
 
 func paperConfirmAnswerBlocker(a editWriteArgs) string {
-	return paperConfirmBlockerForFields(a.normStem, a.nextNo, a.nextAna, a.nextPoolParts)
+	return paperConfirmBlockerForFields(a.normStem, a.nextNo, a.nextAna, a.nextPoolParts, a.trust.hasAnswerConflict, a.trust.mathWitnessStatus)
 }
 
 func toExportStructuredOptions(opts []StructuredOption, vectorOnly bool) []exports.StructuredOption {
@@ -183,19 +153,22 @@ func paperQuestionFigureProblem(
 }
 
 type paperPoolStatusInput struct {
-	SourceKind     string
-	No             string
-	StemLatex      string
-	OptionLayout   string
-	AnalysisLatex  string
-	AnswerSource   string
-	FigureKind     string
-	FigureImageKey *string
-	FigureSvg      *string
-	FigureTikz     *string
-	HasDiagramSpec bool
-	StructuredOpts []StructuredOption
-	Parts          []QuestionPart
+	SourceKind        string
+	No                string
+	StemLatex         string
+	OptionLayout      string
+	AnalysisLatex     string
+	AnswerSource      string
+	FigureKind        string
+	FigureImageKey    *string
+	FigureSvg         *string
+	FigureTikz        *string
+	ReviewedSvgHash   *string
+	HasDiagramSpec    bool
+	HasAnswerConflict bool
+	MathWitnessStatus string
+	StructuredOpts    []StructuredOption
+	Parts             []QuestionPart
 }
 
 func resolvePaperPoolStatus(in paperPoolStatusInput) string {
@@ -220,7 +193,17 @@ func resolvePaperPoolStatus(in paperPoolStatusInput) string {
 	if in.AnswerSource != "official" && in.AnswerSource != "teacher" {
 		return "candidate"
 	}
+	if in.HasAnswerConflict {
+		return "candidate"
+	}
+	switch strings.ToLower(strings.TrimSpace(in.MathWitnessStatus)) {
+	case "unverified", "falsified":
+		return "candidate"
+	}
 	if findUnresolvedAnalysisWarning(in.AnalysisLatex, in.Parts) != "" {
+		return "candidate"
+	}
+	if domainpolicy.PendingVectorReview(in.FigureKind, derefStr(in.FigureSvg), in.ReviewedSvgHash) {
 		return "candidate"
 	}
 	return "verified"
@@ -228,19 +211,22 @@ func resolvePaperPoolStatus(in paperPoolStatusInput) string {
 
 func resolveEditedPoolStatus(a editWriteArgs) string {
 	return resolvePaperPoolStatus(paperPoolStatusInput{
-		SourceKind:     a.livePaper.SourceKind,
-		No:             a.nextNo,
-		StemLatex:      a.normStem,
-		OptionLayout:   a.normLayout,
-		AnalysisLatex:  a.nextAna,
-		AnswerSource:   a.nextAnsSrc,
-		FigureKind:     a.nextFigKind,
-		FigureImageKey: a.baseFigKey,
-		FigureSvg:      a.cleanSvg,
-		FigureTikz:     a.nextTikz,
-		HasDiagramSpec: hasNonNullJSON(a.nextDiagram),
-		StructuredOpts: a.normStruct,
-		Parts:          a.nextPoolParts,
+		SourceKind:        a.livePaper.SourceKind,
+		No:                a.nextNo,
+		StemLatex:         a.normStem,
+		OptionLayout:      a.normLayout,
+		AnalysisLatex:     a.nextAna,
+		AnswerSource:      a.nextAnsSrc,
+		FigureKind:        a.nextFigKind,
+		FigureImageKey:    a.baseFigKey,
+		FigureSvg:         a.cleanSvg,
+		FigureTikz:        a.nextTikz,
+		ReviewedSvgHash:   a.trust.reviewedSvgHash,
+		HasDiagramSpec:    hasNonNullJSON(a.nextDiagram),
+		HasAnswerConflict: a.trust.hasAnswerConflict,
+		MathWitnessStatus: a.trust.mathWitnessStatus,
+		StructuredOpts:    a.normStruct,
+		Parts:             a.nextPoolParts,
 	})
 }
 
@@ -292,7 +278,7 @@ func promoteQuestionBlocker(no string, q sqlcgen.LockPaperReferencedQuestionsRow
 	if q.PoolStatus == "incomplete" {
 		return "题目内容或配图不完整"
 	}
-	if isPlaceholderStem(q.StemLatex, no) {
+	if q.IsPlaceholderStem || isPlaceholderStem(q.StemLatex, no) {
 		return "缺少完整题干"
 	}
 	parts := parseQuestionParts(q.Parts)
@@ -303,6 +289,18 @@ func promoteQuestionBlocker(no string, q sqlcgen.LockPaperReferencedQuestionsRow
 	}
 	if prob := promoteQuestionFigureProblem(q); prob != "" {
 		return prob
+	}
+	if domainpolicy.PendingVectorReview(q.FigureKind, derefStr(q.FigureSvg), q.ReviewedSvgHash) {
+		return "矢量配图尚未人工审校确认"
+	}
+	if q.HasAnswerConflict {
+		return "题目存在未消解的答案冲突待核"
+	}
+	switch strings.ToLower(strings.TrimSpace(q.MathWitnessStatus)) {
+	case "falsified":
+		return "数值沙箱证伪了当前答案或定锚结论"
+	case "unverified":
+		return "题目存在未经数值沙箱验证的结论"
 	}
 	if isUnverifiedAIQuestion(q.PoolStatus, q.AnswerSource) {
 		return "尚未确认参考答案"

@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/mistakesync"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -43,74 +45,39 @@ func lockPapersAndQuestionTx(ctx context.Context, qtx *sqlcgen.Queries, question
 }
 
 func syncLinkedMistakesTx(
-	ctx context.Context, qtx *sqlcgen.Queries,
+	ctx context.Context, tx pgx.Tx,
 	updated sqlcgen.UpsertQuestionRow, linkedPQIDs []string,
 	stamp time.Time, retired map[string]struct{}, autoLocalEmbed bool,
 ) error {
-	rows, err := qtx.LockLinkedMistakes(ctx, sqlcgen.LockLinkedMistakesParams{
-		Column1: updated.ID,
-		Column2: linkedPQIDs,
+	retiredKeys, err := mistakesync.SyncLinkedQuestionMistakesTx(ctx, tx, mistakesync.SyncQuestionParams{
+		Mode:                     mistakesync.ModeFull,
+		QuestionID:               updated.ID,
+		TeacherOwnerID:           updated.OwnerID,
+		AffectedPaperQuestionIDs: linkedPQIDs,
+		PoolStatus:               updated.PoolStatus,
+		AnswerSource:             updated.AnswerSource,
+		HasAnswerConflict:        updated.HasAnswerConflict,
+		MathWitnessStatus:        updated.MathWitnessStatus,
+		IsPlaceholderStem:        updated.IsPlaceholderStem,
+		StemLatex:                updated.StemLatex,
+		AnalysisLatex:            updated.AnalysisLatex,
+		PartsJSON:                updated.Parts,
+		NormalizedText:           updated.NormalizedText,
+		FigureKind:               updated.FigureKind,
+		FigureSvg:                updated.FigureSvg,
+		FigureImageKey:           updated.FigureImageKey,
+		FigureMode:               updated.FigureMode,
+		AutoLocalEmbed:           autoLocalEmbed,
+		ComputeEmbed: func(seed string) (string, string) {
+			return LocalTextEmbeddingVectorLiteral(seed), LocalEmbeddingSpace
+		},
+		Now: stamp,
 	})
 	if err != nil {
 		return err
 	}
-	pqSet := make(map[string]bool, len(linkedPQIDs))
-	for _, id := range linkedPQIDs {
-		pqSet[id] = true
-	}
-	updatedParts := parseQuestionParts(updated.Parts)
-	suppressAna := isUnverifiedAIQuestion(updated.PoolStatus, updated.AnswerSource) ||
-		findUnresolvedAnalysisWarning(updated.AnalysisLatex, updatedParts) != ""
-	for _, m := range rows {
-		histID := derefStr(m.ResultQuestionID)
-		if histID == "" {
-			histID = derefStr(m.QuestionID)
-		}
-		if histID != "" {
-			if histID != updated.ID {
-				continue
-			}
-		} else if !pqSet[derefStr(m.PaperQuestionID)] {
-			continue
-		}
-		if m.OwnerID != updated.OwnerID {
-			if derefStr(m.QuestionResultID) == "" || !m.HasBatch || !m.StudentInClass {
-				continue
-			}
-			if m.HasAssignment {
-				if !m.AssignmentReturned {
-					continue
-				}
-			} else if m.BatchPublished == nil || !*m.BatchPublished {
-				continue
-			}
-		}
-		if m.FigureImageKey != nil && *m.FigureImageKey != "" && *m.FigureImageKey != derefStr(updated.FigureImageKey) {
-			retired[*m.FigureImageKey] = struct{}{}
-		}
-		nextAna := ""
-		if !suppressAna {
-			if m.OwnerID == updated.OwnerID {
-				nextAna = updated.AnalysisLatex
-			} else if m.BatchShowAnswers != nil && *m.BatchShowAnswers {
-				nextAna = updated.AnalysisLatex
-			}
-		}
-		textUnchanged := m.NormalizedText == updated.NormalizedText
-		embVec, embSpace := "", ""
-		if !textUnchanged && m.OwnerID == updated.OwnerID && autoLocalEmbed {
-			embVec = LocalTextEmbeddingVectorLiteral(updated.NormalizedText)
-			embSpace = LocalEmbeddingSpace
-		}
-		qID := updated.ID
-		if err := qtx.UpdateLinkedMistakeContent(ctx, sqlcgen.UpdateLinkedMistakeContentParams{
-			ID: m.ID, QuestionID: &qID, StemLatex: updated.StemLatex, AnalysisLatex: nextAna,
-			FigureSvg: updated.FigureSvg, FigureImageKey: updated.FigureImageKey, FigureMode: updated.FigureMode,
-			NormalizedText: updated.NormalizedText, Column9: textUnchanged, Column10: embVec,
-			EmbeddingSpace: embSpace, UpdatedAt: nextUpdatedAt(stamp, m.UpdatedAt),
-		}); err != nil {
-			return err
-		}
+	for _, k := range retiredKeys {
+		retired[k] = struct{}{}
 	}
 	return nil
 }

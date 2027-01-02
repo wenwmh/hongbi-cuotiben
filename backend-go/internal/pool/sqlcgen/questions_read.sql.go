@@ -111,7 +111,8 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE id = $1
 `
@@ -148,6 +149,11 @@ type GetQuestionByIDRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) GetQuestionByID(ctx context.Context, id string) (GetQuestionByIDRow, error) {
@@ -185,6 +191,11 @@ func (q *Queries) GetQuestionByID(ctx context.Context, id string) (GetQuestionBy
 		&i.EmbeddingSpace,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ReviewedSvgHash,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
+		&i.MergeDiagnostics,
 	)
 	return i, err
 }
@@ -374,7 +385,8 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE owner_id = $1 AND content_fingerprint = $2
 ORDER BY id COLLATE "C" ASC
@@ -417,6 +429,11 @@ type ListQuestionsByOwnerFingerprintRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) ListQuestionsByOwnerFingerprint(ctx context.Context, arg ListQuestionsByOwnerFingerprintParams) ([]ListQuestionsByOwnerFingerprintRow, error) {
@@ -460,6 +477,11 @@ func (q *Queries) ListQuestionsByOwnerFingerprint(ctx context.Context, arg ListQ
 			&i.EmbeddingSpace,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ReviewedSvgHash,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.MergeDiagnostics,
 		); err != nil {
 			return nil, err
 		}

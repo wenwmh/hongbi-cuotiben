@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 )
 
 // knowledge_points is also read by paper editing, grading and mistake sync.
@@ -114,13 +115,19 @@ func (c classificationInput) save(ctx context.Context, tx pgx.Tx, id, sourceID s
 
 const pendingSVG = `(coalesce(figure_svg,'')<>'' AND reviewed_svg_hash IS DISTINCT FROM md5(figure_svg))`
 
+const nonPlaceholderQuestionNoSQL = `btrim(regexp_replace(regexp_replace(btrim(translate(regexp_replace(normalize(coalesce(r.question_no,''), NFKC), '\s+', '', 'g'), '、。．', '...'), '.'), '^第', ''), '题$', ''), '.') !~* '^($|(未识别|未知|不明|无法识别|无题号|未标|待定|待确认|none|null|unknown|n/?a|\?+)(题号?|题)?$|.*(未识别题号|未知题号|无法识别题号|题号不明|无题号))'`
+
 // A linked result keeps its original question even after a paper slot is
 // rebound. Only legacy results without a question ID use the owned slot.
+// Settled-result filtering aligns with domainpolicy.IsSettledResult and history/attempts.go.
 const completedAssessments = `
  FROM question_results r JOIN submissions s ON s.id=r.submission_id
  JOIN batches b ON b.id=s.batch_id
  LEFT JOIN paper_items pi ON pi.id=coalesce(r.paper_item_id,r.paper_question_id) AND pi.owner_id=b.owner_id
- WHERE s.status='done' AND b.owner_id=questions.owner_id AND coalesce(r.question_id,pi.question_id)=questions.id`
+ WHERE s.status='done' AND b.owner_id=questions.owner_id AND coalesce(r.question_id,pi.question_id)=questions.id
+ AND r.status='ok' AND r.score IS NOT NULL AND r.verdict IN ('correct','wrong','partial','blank')
+ AND r.recheck->>'status' IS DISTINCT FROM 'pending' AND r.review_hold IS NULL
+ AND ` + nonPlaceholderQuestionNoSQL
 
 func (s *Service) projectQuestions(ctx context.Context, items []PoolQuestionView, classID string) error {
 	if len(items) == 0 {
@@ -134,37 +141,77 @@ func (s *Service) projectQuestions(ctx context.Context, items []PoolQuestionView
  (SELECT count(DISTINCT pi.paper_id) FROM paper_items pi WHERE pi.question_id=questions.id AND pi.owner_id=questions.owner_id),
  stats.n,stats.rate,passive_svg(figure_svg),topic_ids,
  ARRAY(SELECT pi.paper_id FROM paper_items pi JOIN papers p ON p.id=pi.paper_id AND p.owner_id=pi.owner_id
- WHERE pi.question_id=questions.id AND pi.owner_id=questions.owner_id AND p.status='done' ORDER BY pi.created_at,pi.id)
+ WHERE pi.question_id=questions.id AND pi.owner_id=questions.owner_id AND p.status='done' ORDER BY pi.created_at,pi.id),
+ pool_status,answer_source,stem_latex,analysis_latex,parts,structured_options,option_layout,
+ figure_kind,diagram_spec,figure_svg,figure_tikz,figure_image_key,
+ reviewed_svg_hash,has_answer_conflict,math_witness_status,is_placeholder_stem
  FROM questions
  LEFT JOIN LATERAL (
  SELECT count(*) n,avg((r.score<r.max_score)::int)::float8 rate`+completedAssessments+`
  AND $2::text<>'' AND b.class_id=$2
- AND r.status='ok' AND r.score IS NOT NULL AND r.verdict<>'review' AND r.recheck->>'status' IS DISTINCT FROM 'pending'
  ) stats ON true WHERE id=ANY($1::text[])`, ids, classID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	meta := make(map[string]classificationView, len(items))
+	type projectedMeta struct {
+		cls       classificationView
+		readiness *domainpolicy.QuestionReadiness
+	}
+	meta := make(map[string]projectedMeta, len(items))
 	for rows.Next() {
-		var id string
-		var v classificationView
-		if err := rows.Scan(&id, &v.Difficulty, &v.AssessmentSource, &v.PendingVector, &v.AssemblyCount, &v.ClassApplicableCount, &v.ClassErrorRate, &v.HasFigureSvg, &v.TopicIDs, &v.PaperIDs); err != nil {
+		var (
+			id, pStatus, ansSrc, stem, ana, optLayout, figKind, mwStatus string
+			partsRaw, structRaw, diagRaw                                 []byte
+			figSvg, figTikz, figKey, revHash                             *string
+			hasConflict, isPlaceholder                                   bool
+			v                                                            classificationView
+		)
+		if err := rows.Scan(
+			&id, &v.Difficulty, &v.AssessmentSource, &v.PendingVector,
+			&v.AssemblyCount, &v.ClassApplicableCount, &v.ClassErrorRate,
+			&v.HasFigureSvg, &v.TopicIDs, &v.PaperIDs,
+			&pStatus, &ansSrc, &stem, &ana, &partsRaw, &structRaw, &optLayout,
+			&figKind, &diagRaw, &figSvg, &figTikz, &figKey,
+			&revHash, &hasConflict, &mwStatus, &isPlaceholder,
+		); err != nil {
 			return err
 		}
-		meta[id] = v
+		figProb := checkQuestionFigureReadiness(
+			figKind, stem, optLayout, figKey, figSvg, figTikz,
+			hasNonNullJSONBytes(diagRaw), parseStructuredOptionsJSON(structRaw), parsePartsJSON(partsRaw), false,
+		)
+		r := computePoolQuestionReadiness(domainpolicy.QuestionReadinessInput{
+			PoolStatus:            pStatus,
+			AnswerSource:          ansSrc,
+			StemLatex:             stem,
+			AnalysisLatex:         ana,
+			PartsJSON:             partsRaw,
+			StructuredOptionsJSON: structRaw,
+			FigureKind:            figKind,
+			FigureSvg:             derefStr(figSvg),
+			FigureImageKey:        derefStr(figKey),
+			ReviewedSvgHash:       revHash,
+			FigureProblem:         figProb,
+			HasAnswerConflict:     hasConflict,
+			MathWitnessStatus:     mwStatus,
+			IsPlaceholderStem:     isPlaceholder,
+		})
+		meta[id] = projectedMeta{cls: v, readiness: r}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	for i, item := range items {
-		v := meta[item.ID]
+		m := meta[item.ID]
+		v := m.cls
 		v.Tags = item.KnowledgePoints
 		v.SecondaryTopics = []string{}
 		if len(v.Tags) > 0 {
 			v.PrimaryTopic, v.SecondaryTopics = v.Tags[0], v.Tags[1:]
 		}
 		items[i].classificationView = v
+		items[i].Readiness = m.readiness
 	}
 	return nil
 }

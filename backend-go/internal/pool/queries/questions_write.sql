@@ -9,7 +9,8 @@ INSERT INTO questions (
   figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
-  normalized_text, embedding, embedding_space, created_at, updated_at
+  normalized_text, embedding, embedding_space, created_at, updated_at,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 ) VALUES (
   $1, $2, $3, $4, $5, $6,
   $7, $8, $9, $10, $11,
@@ -17,7 +18,8 @@ INSERT INTO questions (
   $15, $16, $17, $18, $19,
   $20, $21, $22, $23,
   $24, $25, $26,
-  $27, CASE WHEN $28::text = '' THEN NULL ELSE $28::text::vector END, $29, $30, $31
+  $27, CASE WHEN $28::text = '' THEN NULL ELSE $28::text::vector END, $29, $30, $31,
+  $32, COALESCE(NULLIF($33::text, ''), 'not_applicable'), $34, COALESCE($35::jsonb, '[]'::jsonb)
 )
 RETURNING
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
@@ -27,7 +29,8 @@ RETURNING
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at;
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics;
 
 -- name: LockQuestionByID :one
 SELECT
@@ -38,7 +41,8 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE id = $1
 FOR UPDATE;
@@ -73,7 +77,10 @@ SET
   answer_latex = $11, analysis_latex = $12, answer_source = $13,
   figure_kind = $14, diagram_spec = $15, figure_svg = $16, figure_tikz = $17, figure_caption = $18,
   figure_image_key = $19, figure_mode = $20, knowledge_points = $21, rubric = $22,
-  content_fingerprint = $23, normalized_text = $24, updated_at = $25
+  content_fingerprint = $23, normalized_text = $24, updated_at = $25,
+  has_answer_conflict = $26,
+  math_witness_status = COALESCE(NULLIF($27::text, ''), 'not_applicable'),
+  is_placeholder_stem = $28
 WHERE id = $1
 RETURNING
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
@@ -83,7 +90,8 @@ RETURNING
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at;
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics;
 
 -- name: UpdateQuestionWithEmbedding :one
 UPDATE questions
@@ -95,7 +103,10 @@ SET
   figure_image_key = $19, figure_mode = $20, knowledge_points = $21, rubric = $22,
   content_fingerprint = $23, normalized_text = $24,
   embedding = CASE WHEN $25::text = '' THEN NULL ELSE $25::text::vector END,
-  embedding_space = $26, updated_at = $27
+  embedding_space = $26, updated_at = $27,
+  has_answer_conflict = $28,
+  math_witness_status = COALESCE(NULLIF($29::text, ''), 'not_applicable'),
+  is_placeholder_stem = $30
 WHERE id = $1
 RETURNING
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
@@ -105,7 +116,8 @@ RETURNING
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at;
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics;
 
 -- name: UpdateQuestionVerify :one
 UPDATE questions
@@ -124,7 +136,8 @@ RETURNING
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at;
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics;
 
 -- name: UpdateQuestionUsageCount :exec
 UPDATE questions
@@ -149,57 +162,6 @@ WHERE id = $1;
 -- name: TouchPaperUpdatedAt :exec
 UPDATE papers
 SET updated_at = $2
-WHERE id = $1;
-
--- name: LockLinkedMistakesForSync :many
-SELECT
-  m.id, m.owner_id, m.question_id, m.paper_question_id, m.question_result_id,
-  m.figure_image_key, m.normalized_text, m.updated_at,
-  qr.question_id AS result_question_id,
-  (b.id IS NOT NULL)::boolean AS has_batch,
-  b.published AS batch_published,
-  b.show_answers AS batch_show_answers,
-  EXISTS (
-    SELECT 1 FROM memberships mb
-    WHERE mb.class_id = b.class_id AND mb.student_id = m.owner_id
-  )::boolean AS student_in_class,
-  EXISTS (
-    SELECT 1 FROM assignments a
-    WHERE a.batch_id = b.id
-  )::boolean AS has_assignment,
-  EXISTS (
-    SELECT 1 FROM assignments a
-    JOIN assignment_submissions asub ON asub.assignment_id = a.id
-    WHERE a.batch_id = b.id
-      AND asub.student_id = m.owner_id
-      AND asub.state = 'returned'
-      AND asub.submission_id = s.id
-  )::boolean AS assignment_returned
-FROM mistakes m
-LEFT JOIN question_results qr ON qr.id = m.question_result_id
-LEFT JOIN submissions s ON s.id = qr.submission_id
-LEFT JOIN batches b ON b.id = s.batch_id
-WHERE ($1::text <> '' AND m.question_id = $1)
-   OR (cardinality($2::text[]) > 0 AND m.paper_question_id = ANY($2::text[]))
-ORDER BY m.id COLLATE "C" ASC
-FOR UPDATE OF m;
-
--- name: UpdateMistakeSyncPreserveEmbed :exec
-UPDATE mistakes
-SET
-  question_id = $2, stem_latex = $3, analysis_latex = $4,
-  figure_svg = $5, figure_image_key = $6, figure_mode = $7,
-  normalized_text = $8, updated_at = $9
-WHERE id = $1;
-
--- name: UpdateMistakeSyncWithEmbed :exec
-UPDATE mistakes
-SET
-  question_id = $2, stem_latex = $3, analysis_latex = $4,
-  figure_svg = $5, figure_image_key = $6, figure_mode = $7,
-  normalized_text = $8,
-  embedding = CASE WHEN $9::text = '' THEN NULL ELSE $9::text::vector END,
-  embedding_space = $10, updated_at = $11
 WHERE id = $1;
 
 -- name: ListSpatialRegionsByTargetIDs :many
@@ -240,7 +202,8 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC

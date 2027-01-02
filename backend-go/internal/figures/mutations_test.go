@@ -83,14 +83,14 @@ func TestFiguresRecropClearSync_FullParityAndRegressions(t *testing.T) {
 
 	// Linked mistakes: mLinked has figure_svg (MUST be preserved on stem recrop, R2 P1-2);
 	// mForkedNoQR has question_result_id=NULL & question_id='qForked' (MUST NOT be clobbered, R1 P1-2)!
-	mustExec(`INSERT INTO batches (id, owner_id, paper_id, title, published, created_at) VALUES ('b1', $1, 'p1', 'B1', true, now())`, t1.ID)
+	mustExec(`INSERT INTO batches (id, owner_id, paper_id, title, published, created_at) VALUES ('b1', $1, 'p1', 'B1', false, now())`, t1.ID)
 	mustExec(`INSERT INTO submissions (id, batch_id, student_id, label, source_files, status, created_at, updated_at) VALUES ('s1', 'b1', $1, 'S1', '[]'::jsonb, 'done', now(), now())`, stu.ID)
 	mustExec(`INSERT INTO question_results (id, submission_id, paper_question_id, question_id, order_index, question_no, verdict, score, max_score, status, updated_at) VALUES
 		('qrMain', 's1', 'pq1', 'qMain', 0, '1', 'wrong', 0, 5, 'ok', now())`)
 	mustExec(`INSERT INTO mistakes (id, owner_id, question_result_id, paper_question_id, question_id, title, stem_latex, figure_image_key, figure_svg, figure_mode, created_at, updated_at) VALUES
 		('mLinked', $1, 'qrMain', 'pq1', 'qMain', 'M1', 'Main Q', $2, '<svg>keep</svg>', 'image', now(), now()),
 		('mForkedNoQR', $1, NULL, 'pq1', 'qForked', 'M2', 'Forked Q', $2, NULL, 'image', now(), now())`,
-		stu.ID, sharedKey)
+		t1.ID, sharedKey)
 
 	// Seed legacy pool spatial_region on p1 + AI IR metadata on pq1 + stale spatial_region on sibling p2!
 	dp1 := DocumentPageIDFor("paper", "p1", "p1", 1)

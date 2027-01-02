@@ -77,7 +77,9 @@ SELECT
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
-  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at,
+  q.difficulty, q.assessment_source, q.reviewed_svg_hash,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.merge_diagnostics
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.id = $1
@@ -116,6 +118,13 @@ type GetPaperQuestionByIDRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) GetPaperQuestionByID(ctx context.Context, id string) (GetPaperQuestionByIDRow, error) {
@@ -154,6 +163,13 @@ func (q *Queries) GetPaperQuestionByID(ctx context.Context, id string) (GetPaper
 		&i.EmbeddingSpace,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Difficulty,
+		&i.AssessmentSource,
+		&i.ReviewedSvgHash,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
+		&i.MergeDiagnostics,
 	)
 	return i, err
 }
@@ -342,7 +358,9 @@ SELECT
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
-  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at,
+  q.difficulty, q.assessment_source, q.reviewed_svg_hash,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.merge_diagnostics
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.paper_id = $1
@@ -382,6 +400,13 @@ type ListPaperQuestionsByPaperIDRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) ListPaperQuestionsByPaperID(ctx context.Context, paperID string) ([]ListPaperQuestionsByPaperIDRow, error) {
@@ -426,6 +451,13 @@ func (q *Queries) ListPaperQuestionsByPaperID(ctx context.Context, paperID strin
 			&i.EmbeddingSpace,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Difficulty,
+			&i.AssessmentSource,
+			&i.ReviewedSvgHash,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.MergeDiagnostics,
 		); err != nil {
 			return nil, err
 		}
@@ -447,7 +479,9 @@ SELECT
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
-  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at,
+  q.difficulty, q.assessment_source, q.reviewed_svg_hash,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.merge_diagnostics
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.question_id = $1
@@ -487,6 +521,13 @@ type ListPaperQuestionsByQuestionIDRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) ListPaperQuestionsByQuestionID(ctx context.Context, questionID string) ([]ListPaperQuestionsByQuestionIDRow, error) {
@@ -531,6 +572,13 @@ func (q *Queries) ListPaperQuestionsByQuestionID(ctx context.Context, questionID
 			&i.EmbeddingSpace,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Difficulty,
+			&i.AssessmentSource,
+			&i.ReviewedSvgHash,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.MergeDiagnostics,
 		); err != nil {
 			return nil, err
 		}
@@ -727,7 +775,9 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
   normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
+  embedding_space, created_at, updated_at,
+  difficulty, assessment_source, reviewed_svg_hash,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE owner_id = $1
   AND content_fingerprint = $2
@@ -772,6 +822,13 @@ type ListVerifiedQuestionsByFingerprintRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) ListVerifiedQuestionsByFingerprint(ctx context.Context, arg ListVerifiedQuestionsByFingerprintParams) ([]ListVerifiedQuestionsByFingerprintRow, error) {
@@ -815,6 +872,13 @@ func (q *Queries) ListVerifiedQuestionsByFingerprint(ctx context.Context, arg Li
 			&i.EmbeddingSpace,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Difficulty,
+			&i.AssessmentSource,
+			&i.ReviewedSvgHash,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.MergeDiagnostics,
 		); err != nil {
 			return nil, err
 		}

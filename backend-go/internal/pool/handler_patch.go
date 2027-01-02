@@ -342,10 +342,11 @@ func (s *Service) runPatchTx(
 		nextAnsSrc = patch.AnswerSource
 	}
 
+	trust := resolvePatchTrustState(live, patch, norm, nextAna, nextAnsSrc, nextFigKind)
 	nextPoolStatus, nextAnsSrc, err = resolvePatchedPoolState(
 		live.PoolStatus, patch, norm,
 		nextPoolStatus, nextAnsSrc, nextAna, nextFigKind,
-		nextFigKey, nextFigTikz, nextDiagSpec,
+		nextFigKey, nextFigTikz, nextDiagSpec, trust,
 	)
 	if err != nil {
 		return patchTxOutcome{}, err
@@ -379,14 +380,14 @@ func (s *Service) runPatchTx(
 			lockedPapers, rebindPaperBatches, nextPoolStatus, nextSubject, nextKind, nextDefaultMax,
 			norm, nextAns, nextAna, nextAnsSrc, nextFigKind, nextDiagSpec, nextFigTikz, nextFigCaption,
 			nextFigKey, nextFigMode, optJSONRaw, structOptsRaw, partsRaw, kpRaw, rubricRaw,
-			textChanged, autoLocalEmbed, nextEmbedLit, nextEmbedSpace, stamp, patch.classificationInput)
+			textChanged, autoLocalEmbed, nextEmbedLit, nextEmbedSpace, stamp, patch.classificationInput, trust)
 	}
 
 	return s.execErrataTx(ctx, tx, qtx, live, liveOpts, liveParts, lockedPapers,
 		nextPoolStatus, nextSubject, nextKind, nextDefaultMax, norm,
 		nextAns, nextAna, nextAnsSrc, nextFigKind, nextDiagSpec, nextFigTikz, nextFigCaption,
 		nextFigKey, nextFigMode, optJSONRaw, structOptsRaw, partsRaw, kpRaw, rubricRaw,
-		textChanged, fpChanged, autoLocalEmbed, nextEmbedLit, nextEmbedSpace, stamp, patch.classificationInput)
+		textChanged, fpChanged, autoLocalEmbed, nextEmbedLit, nextEmbedSpace, stamp, patch.classificationInput, trust)
 }
 
 func partMedia(parts []QuestionPart) []figurepolicy.PartMedia {

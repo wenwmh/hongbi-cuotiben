@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
@@ -59,13 +60,9 @@ func unreviewedDocxEdition(q sqlcgen.LockQuestionsByIDsRow) bool {
 }
 
 func docxPoolStatus(q PreparedDocxQuestion, key *string) string {
-	if figures.IsPlaceholderStem(q.StemLatex) || (strings.TrimSpace(q.No) != "" && strings.TrimSpace(q.StemLatex) == "第 "+strings.TrimSpace(q.No)+" 题") {
+	partsRaw, _ := json.Marshal(q.Parts)
+	if domainpolicy.HasPlaceholderStem(q.StemLatex, q.No, partsRaw) {
 		return "incomplete"
-	}
-	for _, part := range q.Parts {
-		if figures.IsPlaceholderPartStem(part.StemLatex, part.PartNo) {
-			return "incomplete"
-		}
 	}
 	if q.figureUnknown || exports.IsMathVectorKind(q.FigureKind) && (q.FigureSvg == nil || exports.SanitizeSVG(*q.FigureSvg) == "") {
 		return "incomplete"
@@ -93,10 +90,20 @@ func docxPoolStatus(q PreparedDocxQuestion, key *string) string {
 		}
 		return "incomplete"
 	}
+	if q.AnswerConflict {
+		return "candidate"
+	}
+	switch strings.ToLower(strings.TrimSpace(q.MathWitnessStatus)) {
+	case "unverified", "falsified":
+		return "candidate"
+	}
 	if q.AnswerSource == "ai_generated" || q.AnswerSource == "ai_unverified" {
 		return "candidate"
 	}
-	if figures.FindUnresolvedAnalysisWarning(q.AnalysisLatex, q.Parts) != "" {
+	if domainpolicy.HasUnresolvedWarning(q.AnalysisLatex, partsRaw) {
+		return "candidate"
+	}
+	if domainpolicy.PendingVectorReview(q.FigureKind, derefTrim(q.FigureSvg), nil) {
 		return "candidate"
 	}
 	return "verified"
@@ -283,6 +290,7 @@ func (s *Service) persistDocxPaperTxOnce(
 			return sqlcgen.Paper{}, nil, "", err
 		}
 		pq := pl.pq
+		isPlaceholder := domainpolicy.HasPlaceholderStem(pq.StemLatex, pq.No, pl.partsRaw)
 		if _, err := qtx.UpsertQuestion(opCtx, sqlcgen.UpsertQuestionParams{
 			ID: pl.poolQID, OwnerID: ownerID, PoolStatus: pl.status, Subject: subject,
 			Kind: pq.Kind, DefaultMaxScore: pq.MaxScore, StemLatex: pq.StemLatex,
@@ -293,6 +301,10 @@ func (s *Service) persistDocxPaperTxOnce(
 			FigureImageKey: pl.figKey, FigureMode: "auto", KnowledgePoints: pl.kpsRaw, Rubric: pl.rubricRaw,
 			ContentFingerprint: pl.fp, UsageCount: newPoolUsage[pl.poolQID], NormalizedText: pq.NormalizedText,
 			EmbeddingSpace: "", CreatedAt: stamp, UpdatedAt: stamp,
+			HasAnswerConflict: pq.AnswerConflict,
+			Column32:          normalizeMathWitnessStatus(pq.MathWitnessStatus),
+			IsPlaceholderStem: isPlaceholder,
+			Column34:          marshalMergeDiagnostics(pq.MergeDiagnostics),
 		}); err != nil {
 			return sqlcgen.Paper{}, nil, "", err
 		}

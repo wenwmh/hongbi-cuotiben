@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
-	"golang.org/x/text/unicode/norm"
 )
 
 func normalizeFigureKind(raw string, hasFig bool) string {
@@ -82,6 +81,7 @@ type atomicAnswerBundle struct {
 	EvidencePages []int
 	Conflict      bool
 	ConflictNote  string
+	Diagnostics   []MergeDiagnostic
 }
 
 func answerSourceRank(src string) int {
@@ -95,10 +95,6 @@ func answerSourceRank(src string) int {
 	default:
 		return 1
 	}
-}
-
-func normalizeAnswerForCompare(s string) string {
-	return strings.Join(strings.Fields(norm.NFKC.String(strings.TrimSpace(s))), " ")
 }
 
 func unionSortedPages(a, b []int) []int {
@@ -136,8 +132,12 @@ func hasPartsAnswerContent(parts []figures.QuestionPart) bool {
 // - Higher provenance rank (teacher > official > ai_generated > none) wins as a complete unit.
 // - Composite questions whose official answers live in Parts[].AnswerLatex are NOT treated as empty.
 // - An AI candidate NEVER overwrites an official answer or splices its analysis into an official bundle.
-// - Equal-rank conflicting answers preserve conflict clues and mark Conflict=true for review.
-func mergeAtomicAnswerBundles(existing, incoming atomicAnswerBundle) atomicAnswerBundle {
+// - Narrative proof / ruler-and-compass wording variations keep the fuller atomic bundle without false conflict.
+// - Equal-rank conflicting short answers record structured MergeDiagnostics and flag Conflict=true for review.
+func mergeAtomicAnswerBundles(existing, incoming atomicAnswerBundle, scope string) atomicAnswerBundle {
+	if scope == "" {
+		scope = "stem"
+	}
 	exEmpty := strings.TrimSpace(existing.Answer) == "" && strings.TrimSpace(existing.Analysis) == "" && !existing.HasPartAnswer
 	inEmpty := strings.TrimSpace(incoming.Answer) == "" && strings.TrimSpace(incoming.Analysis) == "" && !incoming.HasPartAnswer
 	if exEmpty && !inEmpty {
@@ -160,25 +160,35 @@ func mergeAtomicAnswerBundles(existing, incoming atomicAnswerBundle) atomicAnswe
 	exAns := normalizeAnswerForCompare(existing.Answer)
 	inAns := normalizeAnswerForCompare(incoming.Answer)
 	mergedPages := unionSortedPages(existing.EvidencePages, incoming.EvidencePages)
+	mergedDiags := appendUniqueDiagnostics(existing.Diagnostics, incoming.Diagnostics...)
 
 	if exAns == "" && inAns != "" {
 		res := incoming
 		res.EvidencePages = mergedPages
+		res.Diagnostics = mergedDiags
 		return res
 	}
 	if inAns == "" && exAns != "" {
 		res := existing
 		res.EvidencePages = mergedPages
+		res.Diagnostics = mergedDiags
 		return res
 	}
-	if exAns == inAns {
-		// Same answer and same provenance rank: pick richer analysis from this same-answer pair.
+	if exAns == inAns || isNarrativeOrProofAnswer(existing.Answer) || isNarrativeOrProofAnswer(incoming.Answer) {
+		// Equal normalized answer OR wording variation in construction/proof prose: pick the fuller atomic bundle.
 		chosen := existing
-		if len(strings.TrimSpace(incoming.Analysis)) > len(strings.TrimSpace(existing.Analysis)) {
+		exWeight := len([]rune(strings.TrimSpace(existing.Answer))) + len([]rune(strings.TrimSpace(existing.Analysis)))
+		inWeight := len([]rune(strings.TrimSpace(incoming.Answer))) + len([]rune(strings.TrimSpace(incoming.Analysis)))
+		if exAns == inAns {
+			if len([]rune(strings.TrimSpace(incoming.Analysis))) > len([]rune(strings.TrimSpace(existing.Analysis))) {
+				chosen = incoming
+			}
+		} else if inWeight > exWeight {
 			chosen = incoming
 		}
 		chosen.EvidencePages = mergedPages
 		chosen.Conflict = existing.Conflict || incoming.Conflict
+		chosen.Diagnostics = mergedDiags
 		if chosen.ConflictNote == "" {
 			chosen.ConflictNote = existing.ConflictNote
 		}
@@ -188,14 +198,16 @@ func mergeAtomicAnswerBundles(existing, incoming atomicAnswerBundle) atomicAnswe
 		return chosen
 	}
 
-	// Same provenance rank with conflicting answers: keep existing atomic bundle, record conflict trace & flag for review.
+	// Same provenance rank with genuinely conflicting short answers: keep existing atomic bundle, record structured diagnostic.
 	out := existing
 	out.EvidencePages = mergedPages
 	out.Conflict = true
+	kept := truncateErrMsg(strings.TrimSpace(existing.Answer), 120)
+	cand := truncateErrMsg(strings.TrimSpace(incoming.Answer), 120)
 	note := fmt.Sprintf("多窗口同级别(%s)答案冲突待核：保留「%s」，冲突候选「%s」（页码 %v）",
 		firstNonEmptyStr(existing.Source, "ai_generated"),
-		truncateErrMsg(strings.TrimSpace(existing.Answer), 120),
-		truncateErrMsg(strings.TrimSpace(incoming.Answer), 120),
+		kept,
+		cand,
 		incoming.EvidencePages,
 	)
 	if out.ConflictNote == "" {
@@ -203,6 +215,13 @@ func mergeAtomicAnswerBundles(existing, incoming atomicAnswerBundle) atomicAnswe
 	} else if !strings.Contains(out.ConflictNote, note) {
 		out.ConflictNote = out.ConflictNote + "；" + note
 	}
+	out.Diagnostics = appendUniqueDiagnostics(mergedDiags, MergeDiagnostic{
+		Scope:     scope,
+		Kind:      "answer_conflict",
+		Kept:      kept,
+		Candidate: cand,
+		Pages:     append([]int(nil), incoming.EvidencePages...),
+	})
 	return out
 }
 
@@ -221,12 +240,12 @@ func mergeExtractedPartsAtomically(
 	existingParts, incomingParts []figures.QuestionPart,
 	exSource, inSource string,
 	exPages, inPages []int,
-) ([]figures.QuestionPart, bool, string) {
+) ([]figures.QuestionPart, bool, string, []MergeDiagnostic) {
 	if len(incomingParts) == 0 {
-		return existingParts, false, ""
+		return existingParts, false, "", nil
 	}
 	if len(existingParts) == 0 {
-		return incomingParts, false, ""
+		return incomingParts, false, "", nil
 	}
 	exRank := answerSourceRank(exSource)
 	inRank := answerSourceRank(inSource)
@@ -248,11 +267,11 @@ func mergeExtractedPartsAtomically(
 				merged = append(merged, cp)
 			}
 		}
-		return merged, false, ""
+		return merged, false, "", nil
 	}
 	if exRank > inRank {
 		// Existing has higher provenance (e.g. official): NEVER let lower-rank AI parts overwrite or contaminate official parts!
-		return existingParts, false, ""
+		return existingParts, false, "", nil
 	}
 
 	// Same provenance rank: align by normalized PartNo and merge each part's (answer, analysis) atomically.
@@ -263,6 +282,7 @@ func mergeExtractedPartsAtomically(
 	}
 	conflict := false
 	var conflictNotes []string
+	var diags []MergeDiagnostic
 	for _, ip := range incomingParts {
 		k := NormalizeQuestionNo(ip.PartNo)
 		idx, ok := idxByKey[k]
@@ -278,6 +298,7 @@ func mergeExtractedPartsAtomically(
 		pb := mergeAtomicAnswerBundles(
 			atomicAnswerBundle{Answer: ep.AnswerLatex, Analysis: ep.AnalysisLatex, Source: exSource, EvidencePages: exPages},
 			atomicAnswerBundle{Answer: ip.AnswerLatex, Analysis: ip.AnalysisLatex, Source: inSource, EvidencePages: inPages},
+			partDiagScope(ep.PartNo),
 		)
 		ep.AnswerLatex = pb.Answer
 		ep.AnalysisLatex = pb.Analysis
@@ -287,9 +308,10 @@ func mergeExtractedPartsAtomically(
 				conflictNotes = append(conflictNotes, fmt.Sprintf("小问%s: %s", ep.PartNo, pb.ConflictNote))
 			}
 		}
+		diags = appendUniqueDiagnostics(diags, pb.Diagnostics...)
 		merged[idx] = ep
 	}
-	return merged, conflict, strings.Join(conflictNotes, "；")
+	return merged, conflict, strings.Join(conflictNotes, "；"), diags
 }
 
 // MergeExtractedQuestions merges two overlapping-window observations of the same question number.
@@ -303,7 +325,7 @@ func MergeExtractedQuestions(existing, incoming ExtractedQuestionRow) ExtractedQ
 		out.OptionsJson = incoming.OptionsJson
 		out.StructuredOptions = incoming.StructuredOptions
 	}
-	mergedParts, partConflict, partConflictNote := mergeExtractedPartsAtomically(
+	mergedParts, partConflict, partConflictNote, partDiags := mergeExtractedPartsAtomically(
 		existing.Parts, incoming.Parts,
 		existing.AnswerSource, incoming.AnswerSource,
 		existing.AnswerEvidencePages, incoming.AnswerEvidencePages,
@@ -315,13 +337,16 @@ func MergeExtractedQuestions(existing, incoming ExtractedQuestionRow) ExtractedQ
 			Source: existing.AnswerSource, HasPartAnswer: hasPartsAnswerContent(existing.Parts),
 			EvidencePages: existing.AnswerEvidencePages,
 			Conflict:      existing.AnswerConflict, ConflictNote: existing.AnswerConflictNote,
+			Diagnostics: existing.MergeDiagnostics,
 		},
 		atomicAnswerBundle{
 			Answer: incoming.AnswerLatex, Analysis: incoming.AnalysisLatex,
 			Source: incoming.AnswerSource, HasPartAnswer: hasPartsAnswerContent(incoming.Parts),
 			EvidencePages: incoming.AnswerEvidencePages,
 			Conflict:      incoming.AnswerConflict, ConflictNote: incoming.AnswerConflictNote,
+			Diagnostics: incoming.MergeDiagnostics,
 		},
+		"stem",
 	)
 	out.AnswerLatex = mergedAns.Answer
 	out.AnalysisLatex = mergedAns.Analysis
@@ -329,6 +354,7 @@ func MergeExtractedQuestions(existing, incoming ExtractedQuestionRow) ExtractedQ
 	out.AnswerEvidencePages = mergedAns.EvidencePages
 	out.AnswerConflict = mergedAns.Conflict || partConflict
 	out.AnswerConflictNote = mergedAns.ConflictNote
+	out.MergeDiagnostics = appendUniqueDiagnostics(mergedAns.Diagnostics, partDiags...)
 	if partConflictNote != "" {
 		if out.AnswerConflictNote == "" {
 			out.AnswerConflictNote = partConflictNote

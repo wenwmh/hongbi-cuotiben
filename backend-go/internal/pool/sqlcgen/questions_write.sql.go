@@ -67,7 +67,8 @@ INSERT INTO questions (
   figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
-  normalized_text, embedding, embedding_space, created_at, updated_at
+  normalized_text, embedding, embedding_space, created_at, updated_at,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 ) VALUES (
   $1, $2, $3, $4, $5, $6,
   $7, $8, $9, $10, $11,
@@ -75,7 +76,8 @@ INSERT INTO questions (
   $15, $16, $17, $18, $19,
   $20, $21, $22, $23,
   $24, $25, $26,
-  $27, CASE WHEN $28::text = '' THEN NULL ELSE $28::text::vector END, $29, $30, $31
+  $27, CASE WHEN $28::text = '' THEN NULL ELSE $28::text::vector END, $29, $30, $31,
+  $32, COALESCE(NULLIF($33::text, ''), 'not_applicable'), $34, COALESCE($35::jsonb, '[]'::jsonb)
 )
 RETURNING
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
@@ -85,7 +87,8 @@ RETURNING
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 `
 
 type InsertQuestionParams struct {
@@ -120,6 +123,10 @@ type InsertQuestionParams struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	HasAnswerConflict  bool
+	Column33           string
+	IsPlaceholderStem  bool
+	Column35           []byte
 }
 
 type InsertQuestionRow struct {
@@ -154,6 +161,11 @@ type InsertQuestionRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) InsertQuestion(ctx context.Context, arg InsertQuestionParams) (InsertQuestionRow, error) {
@@ -189,6 +201,10 @@ func (q *Queries) InsertQuestion(ctx context.Context, arg InsertQuestionParams) 
 		arg.EmbeddingSpace,
 		arg.CreatedAt,
 		arg.UpdatedAt,
+		arg.HasAnswerConflict,
+		arg.Column33,
+		arg.IsPlaceholderStem,
+		arg.Column35,
 	)
 	var i InsertQuestionRow
 	err := row.Scan(
@@ -223,6 +239,11 @@ func (q *Queries) InsertQuestion(ctx context.Context, arg InsertQuestionParams) 
 		&i.EmbeddingSpace,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ReviewedSvgHash,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
+		&i.MergeDiagnostics,
 	)
 	return i, err
 }
@@ -376,99 +397,6 @@ func (q *Queries) ListVariantChildIDsByParent(ctx context.Context, variantOfID *
 	return items, nil
 }
 
-const lockLinkedMistakesForSync = `-- name: LockLinkedMistakesForSync :many
-SELECT
-  m.id, m.owner_id, m.question_id, m.paper_question_id, m.question_result_id,
-  m.figure_image_key, m.normalized_text, m.updated_at,
-  qr.question_id AS result_question_id,
-  (b.id IS NOT NULL)::boolean AS has_batch,
-  b.published AS batch_published,
-  b.show_answers AS batch_show_answers,
-  EXISTS (
-    SELECT 1 FROM memberships mb
-    WHERE mb.class_id = b.class_id AND mb.student_id = m.owner_id
-  )::boolean AS student_in_class,
-  EXISTS (
-    SELECT 1 FROM assignments a
-    WHERE a.batch_id = b.id
-  )::boolean AS has_assignment,
-  EXISTS (
-    SELECT 1 FROM assignments a
-    JOIN assignment_submissions asub ON asub.assignment_id = a.id
-    WHERE a.batch_id = b.id
-      AND asub.student_id = m.owner_id
-      AND asub.state = 'returned'
-      AND asub.submission_id = s.id
-  )::boolean AS assignment_returned
-FROM mistakes m
-LEFT JOIN question_results qr ON qr.id = m.question_result_id
-LEFT JOIN submissions s ON s.id = qr.submission_id
-LEFT JOIN batches b ON b.id = s.batch_id
-WHERE ($1::text <> '' AND m.question_id = $1)
-   OR (cardinality($2::text[]) > 0 AND m.paper_question_id = ANY($2::text[]))
-ORDER BY m.id COLLATE "C" ASC
-FOR UPDATE OF m
-`
-
-type LockLinkedMistakesForSyncParams struct {
-	Column1 string
-	Column2 []string
-}
-
-type LockLinkedMistakesForSyncRow struct {
-	ID                 string
-	OwnerID            string
-	QuestionID         *string
-	PaperQuestionID    *string
-	QuestionResultID   *string
-	FigureImageKey     *string
-	NormalizedText     string
-	UpdatedAt          time.Time
-	ResultQuestionID   *string
-	HasBatch           bool
-	BatchPublished     *bool
-	BatchShowAnswers   *bool
-	StudentInClass     bool
-	HasAssignment      bool
-	AssignmentReturned bool
-}
-
-func (q *Queries) LockLinkedMistakesForSync(ctx context.Context, arg LockLinkedMistakesForSyncParams) ([]LockLinkedMistakesForSyncRow, error) {
-	rows, err := q.db.Query(ctx, lockLinkedMistakesForSync, arg.Column1, arg.Column2)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []LockLinkedMistakesForSyncRow{}
-	for rows.Next() {
-		var i LockLinkedMistakesForSyncRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.OwnerID,
-			&i.QuestionID,
-			&i.PaperQuestionID,
-			&i.QuestionResultID,
-			&i.FigureImageKey,
-			&i.NormalizedText,
-			&i.UpdatedAt,
-			&i.ResultQuestionID,
-			&i.HasBatch,
-			&i.BatchPublished,
-			&i.BatchShowAnswers,
-			&i.StudentInClass,
-			&i.HasAssignment,
-			&i.AssignmentReturned,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockPaperByID = `-- name: LockPaperByID :one
 SELECT id, owner_id, title, status, updated_at
 FROM papers
@@ -548,7 +476,8 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE id = $1
 FOR UPDATE
@@ -586,6 +515,11 @@ type LockQuestionByIDRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) LockQuestionByID(ctx context.Context, id string) (LockQuestionByIDRow, error) {
@@ -623,6 +557,11 @@ func (q *Queries) LockQuestionByID(ctx context.Context, id string) (LockQuestion
 		&i.EmbeddingSpace,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ReviewedSvgHash,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
+		&i.MergeDiagnostics,
 	)
 	return i, err
 }
@@ -664,7 +603,8 @@ SELECT
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 FROM questions
 WHERE id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC
@@ -703,6 +643,11 @@ type LockQuestionsByIDsRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) LockQuestionsByIDs(ctx context.Context, dollar_1 []string) ([]LockQuestionsByIDsRow, error) {
@@ -746,6 +691,11 @@ func (q *Queries) LockQuestionsByIDs(ctx context.Context, dollar_1 []string) ([]
 			&i.EmbeddingSpace,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ReviewedSvgHash,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.MergeDiagnostics,
 		); err != nil {
 			return nil, err
 		}
@@ -812,84 +762,6 @@ func (q *Queries) TouchPaperUpdatedAt(ctx context.Context, arg TouchPaperUpdated
 	return err
 }
 
-const updateMistakeSyncPreserveEmbed = `-- name: UpdateMistakeSyncPreserveEmbed :exec
-UPDATE mistakes
-SET
-  question_id = $2, stem_latex = $3, analysis_latex = $4,
-  figure_svg = $5, figure_image_key = $6, figure_mode = $7,
-  normalized_text = $8, updated_at = $9
-WHERE id = $1
-`
-
-type UpdateMistakeSyncPreserveEmbedParams struct {
-	ID             string
-	QuestionID     *string
-	StemLatex      string
-	AnalysisLatex  string
-	FigureSvg      *string
-	FigureImageKey *string
-	FigureMode     string
-	NormalizedText string
-	UpdatedAt      time.Time
-}
-
-func (q *Queries) UpdateMistakeSyncPreserveEmbed(ctx context.Context, arg UpdateMistakeSyncPreserveEmbedParams) error {
-	_, err := q.db.Exec(ctx, updateMistakeSyncPreserveEmbed,
-		arg.ID,
-		arg.QuestionID,
-		arg.StemLatex,
-		arg.AnalysisLatex,
-		arg.FigureSvg,
-		arg.FigureImageKey,
-		arg.FigureMode,
-		arg.NormalizedText,
-		arg.UpdatedAt,
-	)
-	return err
-}
-
-const updateMistakeSyncWithEmbed = `-- name: UpdateMistakeSyncWithEmbed :exec
-UPDATE mistakes
-SET
-  question_id = $2, stem_latex = $3, analysis_latex = $4,
-  figure_svg = $5, figure_image_key = $6, figure_mode = $7,
-  normalized_text = $8,
-  embedding = CASE WHEN $9::text = '' THEN NULL ELSE $9::text::vector END,
-  embedding_space = $10, updated_at = $11
-WHERE id = $1
-`
-
-type UpdateMistakeSyncWithEmbedParams struct {
-	ID             string
-	QuestionID     *string
-	StemLatex      string
-	AnalysisLatex  string
-	FigureSvg      *string
-	FigureImageKey *string
-	FigureMode     string
-	NormalizedText string
-	Column9        string
-	EmbeddingSpace string
-	UpdatedAt      time.Time
-}
-
-func (q *Queries) UpdateMistakeSyncWithEmbed(ctx context.Context, arg UpdateMistakeSyncWithEmbedParams) error {
-	_, err := q.db.Exec(ctx, updateMistakeSyncWithEmbed,
-		arg.ID,
-		arg.QuestionID,
-		arg.StemLatex,
-		arg.AnalysisLatex,
-		arg.FigureSvg,
-		arg.FigureImageKey,
-		arg.FigureMode,
-		arg.NormalizedText,
-		arg.Column9,
-		arg.EmbeddingSpace,
-		arg.UpdatedAt,
-	)
-	return err
-}
-
 const updatePaperItemScores = `-- name: UpdatePaperItemScores :exec
 UPDATE paper_items
 SET max_score = $2, part_scores_override = $3, updated_at = $4
@@ -921,7 +793,10 @@ SET
   answer_latex = $11, analysis_latex = $12, answer_source = $13,
   figure_kind = $14, diagram_spec = $15, figure_svg = $16, figure_tikz = $17, figure_caption = $18,
   figure_image_key = $19, figure_mode = $20, knowledge_points = $21, rubric = $22,
-  content_fingerprint = $23, normalized_text = $24, updated_at = $25
+  content_fingerprint = $23, normalized_text = $24, updated_at = $25,
+  has_answer_conflict = $26,
+  math_witness_status = COALESCE(NULLIF($27::text, ''), 'not_applicable'),
+  is_placeholder_stem = $28
 WHERE id = $1
 RETURNING
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
@@ -931,7 +806,8 @@ RETURNING
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 `
 
 type UpdateQuestionPreserveEmbeddingParams struct {
@@ -960,6 +836,9 @@ type UpdateQuestionPreserveEmbeddingParams struct {
 	ContentFingerprint string
 	NormalizedText     string
 	UpdatedAt          time.Time
+	HasAnswerConflict  bool
+	Column27           string
+	IsPlaceholderStem  bool
 }
 
 type UpdateQuestionPreserveEmbeddingRow struct {
@@ -994,6 +873,11 @@ type UpdateQuestionPreserveEmbeddingRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) UpdateQuestionPreserveEmbedding(ctx context.Context, arg UpdateQuestionPreserveEmbeddingParams) (UpdateQuestionPreserveEmbeddingRow, error) {
@@ -1023,6 +907,9 @@ func (q *Queries) UpdateQuestionPreserveEmbedding(ctx context.Context, arg Updat
 		arg.ContentFingerprint,
 		arg.NormalizedText,
 		arg.UpdatedAt,
+		arg.HasAnswerConflict,
+		arg.Column27,
+		arg.IsPlaceholderStem,
 	)
 	var i UpdateQuestionPreserveEmbeddingRow
 	err := row.Scan(
@@ -1057,6 +944,11 @@ func (q *Queries) UpdateQuestionPreserveEmbedding(ctx context.Context, arg Updat
 		&i.EmbeddingSpace,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ReviewedSvgHash,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
+		&i.MergeDiagnostics,
 	)
 	return i, err
 }
@@ -1095,7 +987,8 @@ RETURNING
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 `
 
 type UpdateQuestionVerifyParams struct {
@@ -1135,6 +1028,11 @@ type UpdateQuestionVerifyRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) UpdateQuestionVerify(ctx context.Context, arg UpdateQuestionVerifyParams) (UpdateQuestionVerifyRow, error) {
@@ -1172,6 +1070,11 @@ func (q *Queries) UpdateQuestionVerify(ctx context.Context, arg UpdateQuestionVe
 		&i.EmbeddingSpace,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ReviewedSvgHash,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
+		&i.MergeDiagnostics,
 	)
 	return i, err
 }
@@ -1186,7 +1089,10 @@ SET
   figure_image_key = $19, figure_mode = $20, knowledge_points = $21, rubric = $22,
   content_fingerprint = $23, normalized_text = $24,
   embedding = CASE WHEN $25::text = '' THEN NULL ELSE $25::text::vector END,
-  embedding_space = $26, updated_at = $27
+  embedding_space = $26, updated_at = $27,
+  has_answer_conflict = $28,
+  math_witness_status = COALESCE(NULLIF($29::text, ''), 'not_applicable'),
+  is_placeholder_stem = $30
 WHERE id = $1
 RETURNING
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
@@ -1196,7 +1102,8 @@ RETURNING
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
   (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at
+  created_at, updated_at,
+  reviewed_svg_hash, has_answer_conflict, math_witness_status, is_placeholder_stem, merge_diagnostics
 `
 
 type UpdateQuestionWithEmbeddingParams struct {
@@ -1227,6 +1134,9 @@ type UpdateQuestionWithEmbeddingParams struct {
 	Column25           string
 	EmbeddingSpace     string
 	UpdatedAt          time.Time
+	HasAnswerConflict  bool
+	Column29           string
+	IsPlaceholderStem  bool
 }
 
 type UpdateQuestionWithEmbeddingRow struct {
@@ -1261,6 +1171,11 @@ type UpdateQuestionWithEmbeddingRow struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	ReviewedSvgHash    *string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 func (q *Queries) UpdateQuestionWithEmbedding(ctx context.Context, arg UpdateQuestionWithEmbeddingParams) (UpdateQuestionWithEmbeddingRow, error) {
@@ -1292,6 +1207,9 @@ func (q *Queries) UpdateQuestionWithEmbedding(ctx context.Context, arg UpdateQue
 		arg.Column25,
 		arg.EmbeddingSpace,
 		arg.UpdatedAt,
+		arg.HasAnswerConflict,
+		arg.Column29,
+		arg.IsPlaceholderStem,
 	)
 	var i UpdateQuestionWithEmbeddingRow
 	err := row.Scan(
@@ -1326,6 +1244,11 @@ func (q *Queries) UpdateQuestionWithEmbedding(ctx context.Context, arg UpdateQue
 		&i.EmbeddingSpace,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ReviewedSvgHash,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
+		&i.MergeDiagnostics,
 	)
 	return i, err
 }

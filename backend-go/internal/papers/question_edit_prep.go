@@ -161,6 +161,7 @@ func prepareQuestionEditTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queries,
 			old.CreatedAt, old.UpdatedAt,
 		)
 		qv.PoolStatus = old.PoolStatus
+		attachPaperQuestionReadiness(&qv, old.ReviewedSvgHash, old.HasAnswerConflict, old.MathWitnessStatus, old.IsPlaceholderStem)
 		return editWriteArgs{}, errPrecondition("试卷题目已发生变化，请刷新后重试", map[string]any{
 			"paper":    toPaperView(livePaper),
 			"question": qv,
@@ -347,6 +348,8 @@ func prepareQuestionEditTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queries,
 		embSpace = LocalEmbeddingSpace
 	}
 
+	trust := resolveEditedTrustFields(in, old, livePoolQ, normStem, nextNo, nextAna, nextAnsSrc, cleanSvg, nextPoolParts)
+
 	stamp := nextUpdatedAt(in.now, livePaper.UpdatedAt, old.UpdatedAt)
 	if livePoolQ != nil {
 		stamp = nextUpdatedAt(stamp, livePoolQ.UpdatedAt)
@@ -364,7 +367,7 @@ func prepareQuestionEditTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queries,
 		nextKP: nextKP, nextPoolRubric: nextPoolRubric, nextSlotRubricOver: nextSlotRubricOver,
 		nextSlotRubric: nextSlotRubric, fp: fp, normText: normText,
 		textUnchanged: textUnchanged, embVec: embVec, embSpace: embSpace,
-		stamp: stamp, autoEmbed: in.autoEmbed, retired: make(map[string]struct{}),
+		trust: trust, stamp: stamp, autoEmbed: in.autoEmbed, retired: make(map[string]struct{}),
 	}, nil
 }
 

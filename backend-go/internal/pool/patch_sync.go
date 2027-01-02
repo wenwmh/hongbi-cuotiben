@@ -6,11 +6,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/mistakesync"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
 )
 
 type errataSyncParams struct {
 	Updated              PoolQuestionView
+	HasAnswerConflict    bool
+	MathWitnessStatus    string
+	IsPlaceholderStem    bool
+	PartsRaw             []byte
 	PreviousDefaultMax   float64
 	TextChanged          bool
 	NextEmbedLit         string
@@ -82,8 +87,8 @@ func (s *Service) syncPoolQuestionToPapersAndMistakes(
 		}
 	}
 
-	// Sync linked non-divergent mistakes in COLLATE "C" order, guarding student showAnswers.
-	if err := s.syncLinkedMistakesTx(ctx, qtx, p, linkedSlotIDs); err != nil {
+	// Sync linked non-divergent mistakes via mistakesync kernel (table #12 LAST).
+	if err := s.syncLinkedMistakesTx(ctx, tx, p, linkedSlotIDs); err != nil {
 		return err
 	}
 
@@ -93,93 +98,41 @@ func (s *Service) syncPoolQuestionToPapersAndMistakes(
 }
 
 func (s *Service) syncLinkedMistakesTx(
-	ctx context.Context, qtx *sqlcgen.Queries, p errataSyncParams, linkedPQIDs []string,
+	ctx context.Context, tx pgx.Tx, p errataSyncParams, linkedPQIDs []string,
 ) error {
-	rows, err := qtx.LockLinkedMistakesForSync(ctx, sqlcgen.LockLinkedMistakesForSyncParams{
-		Column1: p.Updated.ID,
-		Column2: linkedPQIDs,
+	partsRaw := p.PartsRaw
+	if len(partsRaw) == 0 && len(p.Updated.Parts) > 0 {
+		partsRaw = marshalJSONArray(p.Updated.Parts)
+	}
+	retiredKeys, err := mistakesync.SyncLinkedQuestionMistakesTx(ctx, tx, mistakesync.SyncQuestionParams{
+		Mode:                     mistakesync.ModeFull,
+		QuestionID:               p.Updated.ID,
+		TeacherOwnerID:           p.Updated.OwnerID,
+		AffectedPaperQuestionIDs: linkedPQIDs,
+		PoolStatus:               p.Updated.PoolStatus,
+		AnswerSource:             p.Updated.AnswerSource,
+		HasAnswerConflict:        p.HasAnswerConflict,
+		MathWitnessStatus:        p.MathWitnessStatus,
+		IsPlaceholderStem:        p.IsPlaceholderStem,
+		StemLatex:                p.Updated.StemLatex,
+		AnalysisLatex:            p.Updated.AnalysisLatex,
+		PartsJSON:                partsRaw,
+		NormalizedText:           p.Updated.NormalizedText,
+		FigureKind:               p.Updated.FigureKind,
+		FigureSvg:                p.Updated.FigureSvg,
+		FigureImageKey:           p.Updated.FigureImageKey,
+		FigureMode:               p.Updated.FigureMode,
+		AutoLocalEmbed:           p.AutoLocalEmbed,
+		ComputeEmbed: func(seed string) (string, string) {
+			return FormatVectorLiteral(LocalTextEmbedding1536(seed)), LocalEmbeddingSpace
+		},
+		Now: p.Stamp,
 	})
 	if err != nil {
 		return err
 	}
-	linkedSlotSet := make(map[string]struct{}, len(linkedPQIDs))
-	for _, id := range linkedPQIDs {
-		linkedSlotSet[id] = struct{}{}
-	}
-	qid := p.Updated.ID
-
-	suppressAnalysis := isUnverifiedAIQuestion(p.Updated.PoolStatus, p.Updated.AnswerSource) ||
-		findUnresolvedAnalysisWarning(p.Updated.AnalysisLatex, p.Updated.Parts) != ""
-	for _, m := range rows {
-		// Historical conflict guard matching apps/api/src/linked-mistakes.ts.
-		histID := derefStr(m.ResultQuestionID)
-		if histID == "" {
-			histID = derefStr(m.QuestionID)
-		}
-		if histID != "" {
-			if histID != qid {
-				continue
-			}
-		} else if pqID := derefStr(m.PaperQuestionID); pqID == "" {
-			continue
-		} else if _, ok := linkedSlotSet[pqID]; !ok {
-			continue
-		}
-		if m.OwnerID != p.Updated.OwnerID {
-			if derefStr(m.QuestionResultID) == "" || !m.HasBatch || !m.StudentInClass {
-				continue
-			}
-			if m.HasAssignment {
-				if !m.AssignmentReturned {
-					continue
-				}
-			} else if m.BatchPublished == nil || !*m.BatchPublished {
-				continue
-			}
-		}
-
-		if m.FigureImageKey != nil && *m.FigureImageKey != "" && derefStr(p.Updated.FigureImageKey) != *m.FigureImageKey {
-			p.RetiredKeys[*m.FigureImageKey] = struct{}{}
-		}
-
-		nextAnalysis := ""
-		if !suppressAnalysis {
-			if m.OwnerID == p.Updated.OwnerID {
-				nextAnalysis = p.Updated.AnalysisLatex
-			} else if m.BatchShowAnswers != nil && *m.BatchShowAnswers {
-				nextAnalysis = p.Updated.AnalysisLatex
-			}
-		}
-
-		mUpdatedAt := nextUpdatedAt(s.nowFn, m.UpdatedAt, p.Stamp)
-		if m.NormalizedText == p.Updated.NormalizedText {
-			if err := qtx.UpdateMistakeSyncPreserveEmbed(ctx, sqlcgen.UpdateMistakeSyncPreserveEmbedParams{
-				ID: m.ID, QuestionID: &qid, StemLatex: p.Updated.StemLatex, AnalysisLatex: nextAnalysis,
-				FigureSvg: p.Updated.FigureSvg, FigureImageKey: p.Updated.FigureImageKey,
-				FigureMode: p.Updated.FigureMode, NormalizedText: p.Updated.NormalizedText, UpdatedAt: mUpdatedAt,
-			}); err != nil {
-				return err
-			}
-			continue
-		}
-
-		embLit, embSpace := "", ""
-		if m.OwnerID == p.Updated.OwnerID && p.AutoLocalEmbed {
-			seed := p.Updated.NormalizedText
-			if seed == "" {
-				seed = p.Updated.StemLatex
-			}
-			embLit = FormatVectorLiteral(LocalTextEmbedding1536(seed))
-			embSpace = LocalEmbeddingSpace
-		}
-		if err := qtx.UpdateMistakeSyncWithEmbed(ctx, sqlcgen.UpdateMistakeSyncWithEmbedParams{
-			ID: m.ID, QuestionID: &qid, StemLatex: p.Updated.StemLatex, AnalysisLatex: nextAnalysis,
-			FigureSvg: p.Updated.FigureSvg, FigureImageKey: p.Updated.FigureImageKey,
-			FigureMode: p.Updated.FigureMode, NormalizedText: p.Updated.NormalizedText,
-			Column9: embLit, EmbeddingSpace: embSpace, UpdatedAt: mUpdatedAt,
-		}); err != nil {
-			return err
-		}
+	for _, k := range retiredKeys {
+		p.RetiredKeys[k] = struct{}{}
 	}
 	return nil
 }

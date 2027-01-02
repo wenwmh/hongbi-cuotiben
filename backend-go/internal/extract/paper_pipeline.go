@@ -122,6 +122,7 @@ func ExtractPaperPages(ctx context.Context, in ExtractPaperInput) ([]ExtractedQu
 	for i := range finalQs {
 		finalQs[i].protectNestedPanels()
 	}
+	VerifyExtractedQuestionsShiftLeft(ctx, in.PyTools, finalQs)
 	return finalQs, nil
 }
 

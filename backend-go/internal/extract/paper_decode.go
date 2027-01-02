@@ -372,7 +372,7 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 			}
 		}
 
-		out = append(out, ExtractedQuestionRow{
+		row := ExtractedQuestionRow{
 			No: no, Kind: normalizeQuestionKind(rq.Kind, len(optsJson)), MaxScore: clampZodScore(score),
 			StemLatex: stem, OptionsJson: optsJson, StructuredOptions: structOpts,
 			OptionLayout: normalizeOptionLayout(rq.OptionLayout), Parts: parts,
@@ -382,7 +382,9 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 			FigureMode: figMode, KnowledgePoints: kps, Rubric: rubric, NormalizedText: normText,
 			StemPage: stemPage, FigureBBox: figBBox, FigurePage: figPage, RawReportedFigurePage: rawFigPage,
 			OptionFigures: optFigs, PartFigures: partFigs,
-		})
+		}
+		ReconcileExtractedScoreConservation(&row)
+		out = append(out, row)
 	}
 	if err := ValidateExtractedWindowPages(out, allowed); err != nil {
 		return nil, err

@@ -9,29 +9,35 @@ import (
 )
 
 type mergedContent struct {
-	resolvedMaxScore float64
-	normStem         string
-	normJSON         []string
-	normStruct       []StructuredOption
-	normLayout       string
-	mergedParts      []QuestionPart
-	mergedAns        string
-	mergedAna        string
-	ansSrc           string
-	figKind          string
-	diagramSpec      []byte
-	cleanSvg         *string
-	figTikz          *string
-	figCap           *string
-	figImg           *string
-	figMode          string
-	mergedKP         []string
-	combinedRubric   []RubricItem
-	fp               string
-	normText         string
-	textUnchanged    bool
-	embVec           string
-	embSpace         string
+	resolvedMaxScore  float64
+	normStem          string
+	normJSON          []string
+	normStruct        []StructuredOption
+	normLayout        string
+	mergedParts       []QuestionPart
+	mergedAns         string
+	mergedAna         string
+	ansSrc            string
+	figKind           string
+	diagramSpec       []byte
+	cleanSvg          *string
+	figTikz           *string
+	figCap            *string
+	figImg            *string
+	figMode           string
+	mergedKP          []string
+	combinedRubric    []RubricItem
+	fp                string
+	normText          string
+	textUnchanged     bool
+	embVec            string
+	embSpace          string
+	difficulty        *string
+	assessmentSource  *string
+	reviewedSvgHash   *string
+	hasAnswerConflict bool
+	mathWitnessStatus string
+	mergeDiagnostics  []byte
 }
 
 func buildMergedContent(
@@ -142,7 +148,7 @@ func buildMergedContent(
 	sanitizePartsSVG(mergedParts)
 
 	ansSrc, figKind, figMode := resolveMergedAnswerSource(picked), "none", "auto"
-	var figImg, figSvg, figTikz, figCap *string
+	var figImg, figSvg, figTikz, figCap, revHash *string
 	var diagramSpec []byte
 	for _, q := range parents {
 		if figImg == nil && q.FigureImageKey != nil && *q.FigureImageKey != "" {
@@ -157,6 +163,7 @@ func buildMergedContent(
 		}
 		if figSvg == nil && q.FigureSvg != nil {
 			figSvg = q.FigureSvg
+			revHash = q.ReviewedSvgHash
 		}
 		if figTikz == nil && q.FigureTikz != nil {
 			figTikz = q.FigureTikz
@@ -187,6 +194,35 @@ func buildMergedContent(
 		}
 	}
 	cleanSvg := SanitizeSVG(figSvg)
+	if cleanSvg == nil || derefStr(cleanSvg) != derefStr(figSvg) {
+		revHash = nil
+	}
+	var difficulty, assessSrc *string
+	hasConflict := false
+	mwStatus := "not_applicable"
+	for _, q := range picked {
+		if difficulty == nil && q.Difficulty != nil {
+			difficulty = q.Difficulty
+		}
+		if assessSrc == nil && q.AssessmentSource != nil {
+			assessSrc = q.AssessmentSource
+		}
+		if q.HasAnswerConflict {
+			hasConflict = true
+		}
+		switch normalizeMathWitnessStatus(q.MathWitnessStatus) {
+		case "falsified":
+			mwStatus = "falsified"
+		case "unverified":
+			if mwStatus != "falsified" {
+				mwStatus = "unverified"
+			}
+		case "verified":
+			if mwStatus == "not_applicable" {
+				mwStatus = "verified"
+			}
+		}
+	}
 	hasFig := derefStr(figImg) != "" || cleanSvg != nil || derefStr(figTikz) != "" || figKind != "none"
 	normStem, normJSON, normStruct, normLayout := NormalizeChoiceOptions(first.Kind, mergedStem, mergedOptsIn, mergedStruct, optLayout, hasFig)
 	normText := buildNormalizedSearchText(normStem, normJSON, normStruct, mergedParts, mergedKP)
@@ -203,6 +239,8 @@ func buildMergedContent(
 		ansSrc: ansSrc, figKind: figKind, diagramSpec: diagramSpec, cleanSvg: cleanSvg, figTikz: figTikz,
 		figCap: figCap, figImg: figImg, figMode: figMode, mergedKP: mergedKP, combinedRubric: combinedRubric,
 		fp: fp, normText: normText, textUnchanged: textUnchanged, embVec: embVec, embSpace: embSpace,
+		difficulty: difficulty, assessmentSource: assessSrc, reviewedSvgHash: revHash,
+		hasAnswerConflict: hasConflict, mathWitnessStatus: mwStatus, mergeDiagnostics: mergeDiagnosticsJSON(picked),
 	}, nil
 }
 
@@ -211,7 +249,6 @@ func resolveMergedAnswerSource(picked []sqlcgen.ListPaperQuestionsByPaperIDRow) 
 		return "none"
 	}
 	allOfficial := true
-	hasAIUnverified := false
 	hasAIGenerated := false
 	hasNone := false
 	for _, q := range picked {
@@ -219,19 +256,13 @@ func resolveMergedAnswerSource(picked []sqlcgen.ListPaperQuestionsByPaperIDRow) 
 		case "official":
 		case "teacher":
 			allOfficial = false
-		case "ai_unverified":
-			allOfficial = false
-			hasAIUnverified = true
-		case "ai_generated":
+		case "ai_generated", "ai_unverified":
 			allOfficial = false
 			hasAIGenerated = true
 		default:
 			allOfficial = false
 			hasNone = true
 		}
-	}
-	if hasAIUnverified {
-		return "ai_unverified"
 	}
 	if hasAIGenerated {
 		return "ai_generated"

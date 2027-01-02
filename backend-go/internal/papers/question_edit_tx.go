@@ -49,6 +49,7 @@ type editWriteArgs struct {
 	textUnchanged      bool
 	embVec             string
 	embSpace           string
+	trust              editedTrustFields
 	stamp              time.Time
 	autoEmbed          bool
 	retired            map[string]struct{}
@@ -88,6 +89,10 @@ func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queri
 			FigureMode: a.nextFigMode, KnowledgePoints: mustJSON(nonNilStrings(a.nextKP)), Rubric: mustJSON(nonNilRubric(a.nextSlotRubric)),
 			ContentFingerprint: a.fp, VariantOfID: variantOf, UsageCount: 1, NormalizedText: a.normText,
 			Column28: a.embVec, EmbeddingSpace: a.embSpace, CreatedAt: a.stamp, UpdatedAt: a.stamp, Column32: false,
+			Difficulty: a.trust.difficulty, AssessmentSource: a.trust.assessmentSource,
+			ReviewedSvgHash: a.trust.reviewedSvgHash, HasAnswerConflict: a.trust.hasAnswerConflict,
+			Column37: a.trust.mathWitnessStatus, IsPlaceholderStem: a.trust.isPlaceholderStem,
+			Column39: nonEmptyJSONArray(a.trust.mergeDiagnostics),
 		})
 		if err != nil {
 			return PaperQuestionView{}, nil, err
@@ -152,6 +157,10 @@ func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queri
 			ContentFingerprint: a.fp, VariantOfID: a.livePoolQ.VariantOfID, UsageCount: a.livePoolQ.UsageCount,
 			NormalizedText: a.normText, Column28: a.embVec, EmbeddingSpace: a.embSpace,
 			CreatedAt: a.livePoolQ.CreatedAt, UpdatedAt: a.stamp, Column32: a.textUnchanged,
+			Difficulty: a.trust.difficulty, AssessmentSource: a.trust.assessmentSource,
+			ReviewedSvgHash: a.trust.reviewedSvgHash, HasAnswerConflict: a.trust.hasAnswerConflict,
+			Column37: a.trust.mathWitnessStatus, IsPlaceholderStem: a.trust.isPlaceholderStem,
+			Column39: nonEmptyJSONArray(a.trust.mergeDiagnostics),
 		})
 		if err != nil {
 			return PaperQuestionView{}, nil, err
@@ -231,7 +240,7 @@ func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queri
 
 	// Table mistakes ALWAYS LAST!
 	if updatedPool != nil && syncPlan != nil {
-		if err := syncLinkedMistakesTx(ctx, qtx, *updatedPool, syncPlan.linkedPQIDs, a.stamp, a.retired, a.autoEmbed); err != nil {
+		if err := syncLinkedMistakesTx(ctx, tx, *updatedPool, syncPlan.linkedPQIDs, a.stamp, a.retired, a.autoEmbed); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
 		if err := db.PruneStaleSpatialRegions(ctx, tx, updatedPool.ID, append([]string{updatedPool.ID}, syncPlan.linkedPQIDs...), ""); err != nil {
@@ -260,5 +269,6 @@ func getRowToPQView(r sqlcgen.GetPaperQuestionByIDRow) PaperQuestionView {
 		r.CreatedAt, r.UpdatedAt,
 	)
 	v.PoolStatus = r.PoolStatus
+	attachPaperQuestionReadiness(&v, r.ReviewedSvgHash, r.HasAnswerConflict, r.MathWitnessStatus, r.IsPlaceholderStem)
 	return v
 }

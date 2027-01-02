@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -86,20 +87,35 @@ func writeSplitSlotsTx(
 		}
 		var syncedPool sqlcgen.LockQuestionsByIDsRow
 		var reused bool
+		var revHash *string
+		if pp.isFirst && pp.figSvg != nil && derefStr(pp.figSvg) == derefStr(live.FigureSvg) {
+			revHash = live.ReviewedSvgHash
+		}
+		splitIsPlaceholder := domainpolicy.IsPlaceholderStem(pp.stem, pp.no)
+		splitTrust := editedTrustFields{
+			difficulty:        live.Difficulty,
+			assessmentSource:  live.AssessmentSource,
+			reviewedSvgHash:   revHash,
+			hasAnswerConflict: false,
+			mathWitnessStatus: "not_applicable",
+			isPlaceholderStem: splitIsPlaceholder,
+			mergeDiagnostics:  []byte("[]"),
+		}
 		splitPoolStatus := resolvePaperPoolStatus(paperPoolStatusInput{
-			SourceKind:     livePaper.SourceKind,
-			No:             pp.no,
-			StemLatex:      pp.stem,
-			OptionLayout:   pp.optLayout,
-			AnalysisLatex:  pp.ana,
-			AnswerSource:   "none",
-			FigureKind:     pp.figKind,
-			FigureImageKey: pp.figImg,
-			FigureSvg:      pp.figSvg,
-			FigureTikz:     pp.figTikz,
-			HasDiagramSpec: false,
-			StructuredOpts: pp.structOpts,
-			Parts:          []QuestionPart{},
+			SourceKind:      livePaper.SourceKind,
+			No:              pp.no,
+			StemLatex:       pp.stem,
+			OptionLayout:    pp.optLayout,
+			AnalysisLatex:   pp.ana,
+			AnswerSource:    "none",
+			FigureKind:      pp.figKind,
+			FigureImageKey:  pp.figImg,
+			FigureSvg:       pp.figSvg,
+			FigureTikz:      pp.figTikz,
+			ReviewedSvgHash: revHash,
+			HasDiagramSpec:  false,
+			StructuredOpts:  pp.structOpts,
+			Parts:           []QuestionPart{},
 		})
 		if pp.isFirst && live.QuestionID != "" {
 			if oldPool, ok := lockedQsMap[live.QuestionID]; ok && oldPool.UsageCount <= 1 {
@@ -117,6 +133,9 @@ func writeSplitSlotsTx(
 					Rubric: json.RawMessage("[]"), ContentFingerprint: pp.fp, VariantOfID: oldPool.VariantOfID,
 					UsageCount: oldPool.UsageCount, NormalizedText: pp.normText, Column28: "", EmbeddingSpace: "",
 					CreatedAt: oldPool.CreatedAt, UpdatedAt: stamp, Column32: false,
+					Difficulty: oldPool.Difficulty, AssessmentSource: oldPool.AssessmentSource,
+					ReviewedSvgHash: revHash, HasAnswerConflict: false, Column37: "not_applicable",
+					IsPlaceholderStem: splitIsPlaceholder, Column39: nonEmptyJSONArray(oldPool.MergeDiagnostics),
 				})
 				if err != nil {
 					return nil, nil, nil, nil, err
@@ -130,7 +149,7 @@ func writeSplitSlotsTx(
 					ctx, qtx, livePaper.OwnerID, livePaper.Subject, livePaper.SourceKind,
 					pp.kind, pp.maxScore, pp.stem, pp.optsJSON, pp.structOpts, pp.optLayout, []QuestionPart{},
 					pp.ans, pp.ana, "none", pp.figKind, nil, pp.figSvg, pp.figTikz, pp.figCap, pp.figImg, pp.figMode,
-					pp.kp, []RubricItem{}, pp.fp, pp.normText, "", "", stamp, lockedQsMap,
+					pp.kp, []RubricItem{}, pp.fp, pp.normText, "", "", stamp, splitTrust, lockedQsMap,
 				)
 				if err != nil {
 					return nil, nil, nil, nil, err
@@ -142,7 +161,7 @@ func writeSplitSlotsTx(
 				ctx, qtx, livePaper.OwnerID, livePaper.Subject, livePaper.SourceKind,
 				pp.kind, pp.maxScore, pp.stem, pp.optsJSON, pp.structOpts, pp.optLayout, []QuestionPart{},
 				pp.ans, pp.ana, "none", pp.figKind, nil, pp.figSvg, pp.figTikz, pp.figCap, pp.figImg, pp.figMode,
-				pp.kp, []RubricItem{}, pp.fp, pp.normText, "", "", stamp, lockedQsMap,
+				pp.kp, []RubricItem{}, pp.fp, pp.normText, "", "", stamp, splitTrust, lockedQsMap,
 			)
 			if err != nil {
 				return nil, nil, nil, nil, err

@@ -268,7 +268,7 @@ func (s *Service) execSplitPaperQuestion(w http.ResponseWriter, r *http.Request,
 			return splitOutcome{}, err
 		}
 		if firstInPlacePool != nil {
-			if err := syncLinkedMistakesTx(r.Context(), qtx, *firstInPlacePool, []string{live.ID}, stamp, retired, false); err != nil {
+			if err := syncLinkedMistakesTx(r.Context(), tx, *firstInPlacePool, []string{live.ID}, stamp, retired, false); err != nil {
 				return splitOutcome{}, err
 			}
 		}
