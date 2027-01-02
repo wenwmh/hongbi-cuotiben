@@ -20,18 +20,19 @@ export function Basket({ bank }: { bank: BankState }) {
         {sections.map((s) => (
           <div key={s.kind} className="hb-between hb-cartline">
             <b>{s.kind}</b>
-            <span>{s.items.length} 题</span>
-            <span>{total(s.items)} 分</span>
-            <button
-              aria-label={'清空' + s.kind}
-              onClick={() => {
-                const next = new Map(selectedMap);
-                for (const item of s.items) next.delete(item.q.id);
-                setSelectedMap(next);
-              }}
-            >
-              <Trash2 size={14} />
-            </button>
+            <div className="hb-row">
+              <span>{s.items.length} 题 · {total(s.items)} 分</span>
+              <button
+                aria-label={'清空' + s.kind}
+                onClick={() => {
+                  const next = new Map(selectedMap);
+                  for (const item of s.items) next.delete(item.q.id);
+                  setSelectedMap(next);
+                }}
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
           </div>
         ))}
         {!ready.length && <p className="hb-note">勾选已审定题目加入试题篮</p>}

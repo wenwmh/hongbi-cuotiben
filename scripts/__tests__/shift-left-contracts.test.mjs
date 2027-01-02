@@ -131,9 +131,10 @@ test('Frontend pool assembly enforces readiness or verified gate and batch remed
 });
 
 test('Backend core table write-owner ratchet: zero new writers of mistakes/questions and zero INSERT INTO mistakes in extract/figures/papers/pool', () => {
-  const files = productionFiles('backend-go/internal').filter(
+  const files = [...productionFiles('backend-go/internal')].filter(
     ({ path }) => /\.(?:go|sql)$/.test(path) && !path.includes('/migrations/') && !path.includes('/sqlcgen/') && !path.endsWith('_test.go'),
   );
+  assert.ok(files.length >= 150, `expected >=150 backend source files, got ${files.length}`);
   const mistakesWriters = new Set();
   const questionsWriters = new Set();
   const forbiddenInsertOwners = new Set(['extract', 'figures', 'papers', 'pool']);
@@ -181,7 +182,8 @@ test('Backend core table write-owner ratchet: zero new writers of mistakes/quest
 });
 
 test('Shift-left v2 frontend AST guard: single-item DropdownMenuContent, hb-between/justify-between fragments, and UI jargon ratchet', () => {
-  const tsxFiles = productionFiles('apps/web/src').filter(({ path }) => path.endsWith('.tsx'));
+  const tsxFiles = [...productionFiles('apps/web/src')].filter(({ path }) => path.endsWith('.tsx'));
+  assert.ok(tsxFiles.length >= 250, `expected >=250 tsx files, got ${tsxFiles.length}`);
   const exportFrag = new Set();
 
   for (const { path, source } of tsxFiles) {

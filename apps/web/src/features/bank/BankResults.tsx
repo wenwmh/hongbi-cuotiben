@@ -27,21 +27,25 @@ export function BankResults({ bank }: { bank: BankState }) {
   return (
     <>
       <div className="hb-between hb-results">
-        <QuestionActions
-          manage={manage}
-          items={items}
-          selected={selected}
-          score={selected.reduce((sum, q) => sum + q.defaultMaxScore, 0)}
-          assemble={() => setQuick(true)}
-        />
-        <BatchTaxonomy questions={selected} />
-        <span className="hb-note">
-          {similar && '同考点相似题 · '}共 {count} 题
-        </span>
-        <button type="button" className="hb-link" onClick={reset}>
-          <RotateCcw size={14} />
-          重置筛选
-        </button>
+        <div className="hb-row">
+          <QuestionActions
+            manage={manage}
+            items={items}
+            selected={selected}
+            score={selected.reduce((sum, q) => sum + q.defaultMaxScore, 0)}
+            assemble={() => setQuick(true)}
+          />
+          <BatchTaxonomy questions={selected} />
+        </div>
+        <div className="hb-row">
+          <span className="hb-note">
+            {similar && '同考点相似题 · '}共 {count} 题
+          </span>
+          <button type="button" className="hb-link" onClick={reset}>
+            <RotateCcw size={14} />
+            重置筛选
+          </button>
+        </div>
       </div>
       {page.data?.degraded && (
         <p role="status" className="hb-note">已按题干和公式搜索，语义增强暂时不可用。</p>

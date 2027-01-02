@@ -137,11 +137,13 @@ export function History() {
       <div className="hb-stack">
         <div className="hb-between">
           <Button size="sm" variant="secondary" onClick={() => setPreview(false)}>返回选题</Button>
-          <label className="inline-flex items-center gap-2 text-[13px]">
-            <Checkbox checked={includeAnswers} onCheckedChange={(v) => setIncludeAnswers(v === true)} />
-            附参考答案与解析页
-          </label>
-          <Button size="sm" variant="primary" onClick={() => window.print()}>打印 / 另存为 A4 PDF</Button>
+          <div className="hb-row">
+            <label className="inline-flex items-center gap-2 text-[13px]">
+              <Checkbox checked={includeAnswers} onCheckedChange={(v) => setIncludeAnswers(v === true)} />
+              附参考答案与解析页
+            </label>
+            <Button size="sm" variant="primary" onClick={() => window.print()}>打印 / 另存为 A4 PDF</Button>
+          </div>
         </div>
         <WorksheetPrintBody {...sheet} />
         {createPortal(<div className="print-only-worksheet"><WorksheetPrintBody {...sheet} isPrintPortal /></div>, document.body)}
