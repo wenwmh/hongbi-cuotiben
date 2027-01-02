@@ -286,7 +286,9 @@ describe('Issue #3 失败诊断闭环与批次详情粘贴守卫', () => {
     expect(await screen.findByText('高二数学周测')).toBeInTheDocument();
 
     // 1. 打开「批改策略」弹窗时粘贴图片：绝不弹出上传核对弹窗，不 preventDefault
-    fireEvent.click(screen.getByRole('button', { name: /批改策略/ }));
+    const moreBtn = screen.getByRole('button', { name: '更多批次操作' });
+    fireEvent.keyDown(moreBtn, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /批改策略/ }));
     expect(await screen.findByText('调整本批批改策略')).toBeInTheDocument();
     const strategyPaste = dispatchImagePaste(window, 'in-strategy.png');
     expect(strategyPaste.defaultPrevented).toBe(false);

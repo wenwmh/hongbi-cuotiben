@@ -14,3 +14,4 @@ export const latex = safeLatex;
 export const empty = latex.default('');
 export const optionalId = id.nullable().default(null);
 export const questionNo = safeTrimmed(1, 64);
+export const date = z.iso.datetime();

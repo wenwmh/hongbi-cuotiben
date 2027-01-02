@@ -11120,6 +11120,11 @@ components:
           type: array
           items:
             type: number
+        cleanBackground:
+          type: boolean
+        cropMode:
+          type: string
+          enum: [default, raw_manual, option]
         paperId:
           type: string
         expectedUpdatedAt:
@@ -11134,10 +11139,14 @@ components:
           type: array
           items:
             type: number
+        cleanBackground:
+          type: boolean
         partId:
           type: string
         clearStemFigure:
           type: boolean
+        expectedUpdatedAt:
+          type: string
     RedrawFigureRequest:
       type: object
       properties:
@@ -12208,10 +12217,43 @@ components:
       properties:
         status:
           type: string
+          enum: [solving, needs_confirmation, ready, failed]
+        sourceSubmissionId: {type: [string, 'null']}
+        solvingToken: {type: [string, 'null']}
+        solvingOwner: {type: [string, 'null'], enum: [inline, job, null]}
+        solvingStartedAt: {type: [string, 'null']}
+        generatedAt: {type: [string, 'null']}
+        updatedAt: {type: string}
+        error: {type: [string, 'null']}
+        anchorBlockers:
+          type: array
+          items:
+            type: object
+            required: [questionNo, reason]
+            properties:
+              questionNo: {type: string}
+              slotId: {type: [string, 'null']}
+              code: {type: string}
+              reason: {type: string}
         questions:
           type: array
           items:
             type: object
+            required: ["no", maxScore]
+            properties:
+              "no": {type: string}
+              slotId: {type: [string, 'null']}
+              kind: {type: string, enum: [choice, boolean, fill, written]}
+              maxScore: {type: number}
+              stemLatex: {type: string}
+              answerLatex: {type: string}
+              analysisLatex: {type: string}
+              answerSource: {type: string, enum: [official, ai_generated, teacher, none]}
+              teacherConfirmed: {type: boolean}
+              rubric:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RubricItem'
     BatchSummaryView:
       type: object
       required: [id, ownerId, title, published, createdAt]
@@ -12362,6 +12404,7 @@ components:
         studentId: {type: [string, 'null'], description: "A student in this batch's class, or null to unassign"}
         label: {type: string, minLength: 1, maxLength: 200}
         dismissAnomalies: {type: boolean, description: "Explicitly clear unresolved grading anomalies after teacher verification"}
+        createStudentName: {type: string, minLength: 1, maxLength: 200, description: "Atomically create or match a student in this batch's class and bind"}
     PatchBatchRequest:
       type: object
       properties:
@@ -12539,10 +12582,16 @@ components:
       properties:
         questionNo:
           type: string
-        sampleSubmissionIds:
+        paperQuestionId:
+          type: [string, 'null']
+        exampleResultIds:
           type: array
           items:
             type: string
+        instructions:
+          type: string
+        includeAlreadyOverridden:
+          type: boolean
     CalibrateQuestionResponse:
       type: object
       required: [rubric]
@@ -12714,6 +12763,7 @@ components:
       type: object
       description: For a paper override, send reviewSource, reviewPage, score and expectedUpdatedAt together. The page must belong to the result.
       properties:
+        questionNo: {type: string}
         reviewSource: {type: string, enum: [paper_override]}
         reviewPage: {type: integer, minimum: 1, maximum: 200}
         expectedUpdatedAt: {type: string, format: date-time}
@@ -12732,14 +12782,34 @@ components:
           type: string
         comment:
           type: string
+        status:
+          type: string
+          enum: [ok, needs_review]
         stepScores:
           type: array
           items:
             type: object
+        stepScoreUpdate:
+          type: object
+          required: [score]
+          properties:
+            stepId: {type: string}
+            step: {type: string}
+            score: {type: number, minimum: 0}
         partResults:
           type: array
           items:
             type: object
+        errorTag:
+          type: [string, 'null']
+        pages:
+          type: array
+          items:
+            type: integer
+        studentSteps:
+          type: array
+          items:
+            type: string
     PatchQuestionResultResponse:
       type: object
       required: [result, undoToken]

@@ -60,7 +60,7 @@ function renderEditorialSlogan(slogan: string) {
 }
 
 const SWISS_INPUT_CLS =
-  'h-11 md:h-10 rounded-[4px] border-[var(--border-strong)] bg-white px-3 text-[15px] md:text-sm text-[var(--ink-primary)] placeholder:text-[#6B778C] focus:border-[var(--brand)] focus:ring-0 focus:shadow-[inset_0_-1px_0_0_var(--brand)]';
+  'h-11 md:h-10 rounded-[4px] border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[15px] md:text-sm text-[var(--ink-primary)] placeholder:text-[#6B778C] focus:border-[var(--brand)] focus:ring-0 focus:shadow-[inset_0_-1px_0_0_var(--brand)]';
 
 export function LoginPage() {
   const navigate = useNavigate();

@@ -654,10 +654,7 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     fireEvent.click(screen.getByRole('button', { name: /给本班布置作业/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/batches'));
     const createDialog = await screen.findByRole('dialog');
-    expect(within(createDialog).getByRole('button', { name: '发布班级在线作业' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    expect(within(createDialog).getByRole('button', { name: '发布班级作业' })).toBeInTheDocument();
   });
 
   it('PR 3 ClassesPage：花名册按学生穿透查看个人错题与订正档案抽屉、跳原答卷/错题池与专属巩固卷打印预览', async () => {
@@ -1403,7 +1400,7 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     // 管理员打开新建弹窗 -> 切到「发布班级在线作业」 -> 可选其他教师的班级并匹配对应教师试卷
     fireEvent.click(screen.getByRole('button', { name: /新建/ }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: '发布班级在线作业' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '布置作业' }));
 
     const classSelect = within(dialog).getByRole('combobox', { name: /目标班级/ });
     fireEvent.click(classSelect);

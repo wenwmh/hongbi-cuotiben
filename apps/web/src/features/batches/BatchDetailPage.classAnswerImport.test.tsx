@@ -133,11 +133,8 @@ describe('BatchDetailPage ZIP / 文件夹多页导入确认', () => {
     fireEvent.change(folderInput, { target: { files: [...smaller, ...larger] } });
     const dialog = await screen.findByRole('dialog', { name: /确认上传并自动批改（2 份答卷）/ });
     const modal = within(dialog);
-    const mergeTrigger = modal.getAllByRole('button', { name: '并入其他答卷' })[0];
-    await userEvent.setup().click(mergeTrigger);
-    const menu = document.querySelector<HTMLElement>('[role="menu"]');
-    expect(menu).not.toBeNull();
-    fireEvent.click(within(menu!).getByText(/小明/));
+    const mergeBtn = modal.getByRole('button', { name: '并入「小明」' });
+    await userEvent.setup().click(mergeBtn);
 
     expect(modal.getByText('50 页')).toBeInTheDocument();
     expect(modal.getByText(/单次上传最多包含 40 个文件/)).toBeInTheDocument();

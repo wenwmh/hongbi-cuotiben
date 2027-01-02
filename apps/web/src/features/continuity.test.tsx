@@ -335,7 +335,10 @@ describe('相邻连续操作卡点修复回归（批次详情、审卷页、学�
     expect(screen.queryByText(/暂无答卷/)).toBeNull();
     expect(screen.queryByRole('button', { name: /上传 1 份多页整卷/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /教师代传 \/ 补传答卷/ })).toBeNull();
-    expect(screen.getByRole('button', { name: '删除整个阅卷任务' })).toBeDisabled();
+    const openMore = () => fireEvent.keyDown(screen.getByRole('button', { name: '更多批次操作' }), { key: 'Enter' });
+    openMore();
+    expect(await screen.findByRole('menuitem', { name: '删除整个阅卷任务' })).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.keyDown(document.activeElement ?? window, { key: 'Escape' });
 
     // 归属未确定前，全局粘贴不得打开上传确认弹窗
     const pasteFile = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'p.jpg', { type: 'image/jpeg' });
@@ -359,7 +362,9 @@ describe('相邻连续操作卡点修复回归（批次详情、审卷页、学�
     expect(await screen.findByText('student_local')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /教师代传 \/ 补传答卷/ })).toBeInTheDocument();
     expect(screen.queryByText('正在同步在线作业收发状态…')).toBeNull();
-    expect(screen.getByRole('button', { name: '删除整个阅卷任务' })).not.toBeDisabled();
+    openMore();
+    expect(await screen.findByRole('menuitem', { name: '删除整个阅卷任务' })).not.toHaveAttribute('aria-disabled', 'true');
+    fireEvent.keyDown(document.activeElement ?? window, { key: 'Escape' });
   });
 
   it('批次详情：作业归属列表或详情 503 时绝不误显示传卷入口，且重试同步仅重发失败接口', async () => {
@@ -407,17 +412,17 @@ describe('相邻连续操作卡点修复回归（批次详情、审卷页、学�
 
     renderAt('/batches/b2', qc);
     expect(await screen.findByText('班级传卷批改')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /上传 1 份多页整卷/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /更多上传/ })).toBeInTheDocument();
 
     await act(async () => {
       void qc.invalidateQueries({ queryKey: ['assignments'] });
     });
     // 后台刷新期间传卷区仍保持挂载，不闪回确认中
     expect(screen.getByText('班级传卷批改')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /上传 1 份多页整卷/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /更多上传/ })).toBeInTheDocument();
 
     await act(async () => bgRefetch.resolve([]));
-    expect(screen.getByRole('button', { name: /上传 1 份多页整卷/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /更多上传/ })).toBeInTheDocument();
   });
 
   it('审卷页：答卷先于慢批次到达时立即渲染逐题内容，门控批次依赖动作并保持快捷键与焦点连续', async () => {
@@ -442,7 +447,7 @@ describe('相邻连续操作卡点修复回归（批次详情、审卷页、学�
     expect(screen.queryByRole('button', { name: /沉淀进题库/ })).toBeNull();
     expect(screen.queryByText(/检测到纯答题卡/)).toBeNull();
     expect(screen.queryByRole('button', { name: '下一份答卷' })).toBeNull();
-    const moreRegradeBtn = screen.getByRole('button', { name: '第 1 题更多重批选项' });
+    const moreRegradeBtn = screen.getByRole('button', { name: '第 1 题带补充口径重批' });
     expect(moreRegradeBtn).toBeDisabled();
 
     // 快捷键 [ / ] 在批次未到时安全无操作，C 快捷键可立即正常改分
@@ -460,7 +465,7 @@ describe('相邻连续操作卡点修复回归（批次详情、审卷页、学�
     // 批次信息到达后：焦点仍连续保留在原按钮，批次依赖能力解锁
     await act(async () => batchDefer.resolve(gradeBatch));
     expect(await screen.findByRole('button', { name: /以此题校准全班/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '第 1 题更多重批选项' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: '第 1 题带补充口径重批' })).not.toBeDisabled();
     expect(screen.getByRole('button', { name: '下一份答卷' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /沉淀进题库/ })).toBeInTheDocument();
     expect(screen.queryByText('正在同步批次信息…')).toBeNull();
@@ -477,13 +482,13 @@ describe('相邻连续操作卡点修复回归（批次详情、审卷页、学�
     expect(await screen.findByText('第 1 题')).toBeInTheDocument();
     expect(screen.getByText('回放批注')).toBeInTheDocument();
     expect(await screen.findByText(/批次信息暂时无法同步：批次接口 503/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '第 1 题更多重批选项' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '第 1 题带补充口径重批' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: /以此题校准全班/ })).toBeNull();
     expect(mockApi.getSubmission).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: '重试批次信息' }));
     expect(await screen.findByRole('button', { name: /以此题校准全班/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '第 1 题更多重批选项' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: '第 1 题带补充口径重批' })).not.toBeDisabled();
     expect(screen.queryByText(/批次信息暂时无法同步/)).toBeNull();
     expect(mockApi.getSubmission).toHaveBeenCalledTimes(1);
     expect(mockApi.getBatch).toHaveBeenCalledTimes(2);

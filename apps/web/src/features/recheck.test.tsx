@@ -448,7 +448,9 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
 
   it('BatchDetailPage：页头净化零工程徽标，并在批改策略弹窗中切换 recheckMode', async () => {
     renderAt('/batches/b-3d');
-    const strategyBtn = await screen.findByRole('button', { name: /批改策略/ });
+    const moreBtn = await screen.findByRole('button', { name: '更多批次操作' });
+    fireEvent.keyDown(moreBtn, { key: 'Enter' });
+    const strategyBtn = await screen.findByRole('menuitem', { name: /批改策略/ });
     expect(screen.queryByText('智能挑刺复核')).toBeNull();
     fireEvent.click(strategyBtn);
     const dialog = await screen.findByRole('dialog');

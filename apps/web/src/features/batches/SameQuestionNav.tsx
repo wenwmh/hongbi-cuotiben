@@ -14,6 +14,7 @@ export interface SameQuestionEntry {
   maxScore: number;
   verdict: string;
   status: string;
+  studentAnswerLatex?: string | null;
   confirmed?: boolean;
   page: number | null;
 }
@@ -66,7 +67,7 @@ export function buildSameQuestionEntries(
   const entries: Array<SameQuestionEntry & { _order: number }> = [];
   for (const stat of matchedStats) {
     for (const sample of stat.samples ?? []) {
-      const ext = sample as BatchQuestionStatSample & { page?: number | null };
+      const ext = sample as BatchQuestionStatSample & { page?: number | null; studentAnswerLatex?: string | null };
       if (!ext.resultId || !ext.submissionId || seenSubs.has(ext.submissionId)) continue;
       seenSubs.add(ext.submissionId);
       entries.push({
@@ -77,6 +78,7 @@ export function buildSameQuestionEntries(
         maxScore: ext.maxScore,
         verdict: ext.verdict,
         status: ext.status ?? 'ok',
+        studentAnswerLatex: ext.studentAnswerLatex ?? null,
         confirmed: ext.teacherOverridden && (!ext.status || ext.status === 'ok') && ext.verdict !== 'review',
         page: resolveSamplePage(ext),
         _order: orderIndexBySubId.get(ext.submissionId) ?? Number.MAX_SAFE_INTEGER,

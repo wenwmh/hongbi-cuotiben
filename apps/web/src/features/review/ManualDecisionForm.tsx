@@ -1,4 +1,5 @@
 import { MathText } from '@/components/MathText';
+import { Select } from '@/components/ui/primitives';
 import { masteryChoices, masteryLabels, type Point, type ReviewResult } from './decision';
 import type { Change, Draft } from './draft';
 
@@ -80,7 +81,7 @@ export function ManualDecisionForm({
               <div className="review-point" key={part.partId || part.partNo}>
                 <MathText text={part.partNo} />
                 <i />
-                <select
+                <Select
                   aria-label={part.partNo + ' 掌握情况'}
                   value={draft.values[index] || 'review'}
                   disabled={!unlocked || (!ready && !paper)}
@@ -94,7 +95,7 @@ export function ManualDecisionForm({
                       {masteryLabels[choice]}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             ))}
           {!mastery &&

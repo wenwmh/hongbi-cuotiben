@@ -13,7 +13,7 @@ export async function undoAfterLiveUpdate() {
     fireEvent.change(input, { target: { value: String(score) } });
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(api.patchResult).toHaveBeenCalledTimes(i + 1));
-    Object.assign(a.results[i], { score, status: 'ok' });
+    Object.assign(a.results[i], { score, status: 'ok', verdict: 'partial' });
     if (i === 1) {
       await act(async () => { await client.invalidateQueries({ queryKey: ['submission', 'a'] }); });
       await waitFor(() => expect(input).not.toBeInTheDocument());

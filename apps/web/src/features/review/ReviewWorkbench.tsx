@@ -7,6 +7,7 @@ import { ModalDialog } from '@/components/ui/primitives';
 import { shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
 import { filters, pauseState, type Filter } from './decision';
 import { ReportBlockers, reportGate } from './BatchReport';
+import { GradeStudentClaim } from '../batches/grader/GradeStudentClaim';
 import { DecisionPanel } from './DecisionPanel';
 import { snapshotWarning, useDecisions } from './useDecisions';
 import { useReviewDraft } from './useReviewDraft';
@@ -87,6 +88,9 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
       <Link to={batch?.classId ? '/batches?classId=' + encodeURIComponent(batch.classId) : '/batches'}><ArrowLeft />返回案头</Link>
       <h1>人工复核台</h1>
       <Link className="review-batch" to={'/batches/' + batchId}>{batch?.title || '批次详情'}</Link>
+      {batch && current && (
+        <GradeStudentClaim batchId={batchId} classId={batch.classId} submission={current.submission} />
+      )}
       <SegmentedControl
         className="review-mode"
         aria-label="复核方式"

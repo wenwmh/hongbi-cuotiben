@@ -1,4 +1,6 @@
-import { AlertCircle, BookOpen, Search, UserMinus } from 'lucide-react';
+import { useState } from 'react';
+import type { User } from '@hongbi/schema';
+import { AlertCircle, BookOpen, GitMerge, KeyRound, Search, UserMinus } from 'lucide-react';
 import { formatDateTime } from '@/lib/format';
 import { isInternalUsername } from '@/lib/internalGradingApi';
 import { Checkbox, Skeleton } from '@/components/ui/controls';
@@ -6,6 +8,7 @@ import { Badge, Button, Input } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 import { ClassRosterBulkBar, RosterSelectAllCheckbox } from '../ClassRosterBulk';
 import { TemporaryResetButton } from '../../auth/TemporaryPassword';
+import { MergeStudentDialog, UpgradeAccountDialog } from './StudentAccountDialogs';
 import type { useClassDirectory } from './useClassDirectory';
 import type { useStudentProfile } from './useStudentProfile';
 import type { useClassRoster } from './useClassRoster';
@@ -22,6 +25,9 @@ export function StudentRoster({ directory, profile, roster, showLogin }: {
     studentSearch, setStudentSearch, setRemovingStudent, setRemoveStudentError,
     removeStudentTriggerRef, filteredStudents, rosterBulk,
   } = roster;
+  const [upgradeTarget, setUpgradeTarget] = useState<User | null>(null);
+  const [mergeTarget, setMergeTarget] = useState<User | null>(null);
+  const formalStudents = students.filter((item) => !isInternalUsername(item.username));
   if (!activeClass) return null;
   return (
     <section
@@ -149,6 +155,32 @@ export function StudentRoster({ directory, profile, roster, showLogin }: {
                     <td className="whitespace-nowrap pl-1 pr-2 py-2.5 text-right sm:px-5 sm:py-3">
                       <div className="inline-flex items-center justify-end gap-1 sm:gap-1.5">
                         {showLogin && !internal && s.allowPasswordReset && !s.disabled && <TemporaryResetButton student={s} classId={activeClass.id} />}
+                        {internal && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            aria-label={`开通账号 ${account}`}
+                            className="whitespace-nowrap max-sm:min-h-[40px]"
+                            onClick={() => setUpgradeTarget(s)}
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            <span>开通账号</span>
+                          </Button>
+                        )}
+                        {internal && formalStudents.length > 0 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`合并档案 ${account}`}
+                            className="whitespace-nowrap max-sm:min-h-[40px]"
+                            onClick={() => setMergeTarget(s)}
+                          >
+                            <GitMerge className="h-3.5 w-3.5" />
+                            <span>合并档案</span>
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           size="sm"
@@ -194,6 +226,21 @@ export function StudentRoster({ directory, profile, roster, showLogin }: {
             </tbody>
           </table>
         </div>
+      )}
+      {upgradeTarget && (
+        <UpgradeAccountDialog
+          classId={activeClass.id}
+          student={upgradeTarget}
+          onClose={() => setUpgradeTarget(null)}
+        />
+      )}
+      {mergeTarget && formalStudents.length > 0 && (
+        <MergeStudentDialog
+          classId={activeClass.id}
+          source={mergeTarget}
+          targets={formalStudents}
+          onClose={() => setMergeTarget(null)}
+        />
       )}
     </section>
   );

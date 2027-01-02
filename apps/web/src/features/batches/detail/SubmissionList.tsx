@@ -11,6 +11,7 @@ import { useToast } from '@/app/providers';
 import { masteryBySubmission } from '../../mistakes/assessment';
 import { BatchOnlineAssignmentRoster } from '../BatchOnlineAssignmentSection';
 import { ClaimStudent } from './ClaimStudent';
+import { UnclaimedSubmissionsBanner } from './UnclaimedSubmissionsBanner';
 import type { useSubmissionActions } from './useSubmissionActions';
 import type { useAnswerImport } from './useAnswerImport';
 import type { LoadedBatch } from './useBatchDetail';
@@ -42,6 +43,14 @@ export function SubmissionList({ detail, actions, uploads }: {
         <BatchOnlineAssignmentRoster
           detail={assignmentDetail}
           actions={assignmentActions}
+        />
+      )}
+
+      {isUploadBatch && batch.classId && (
+        <UnclaimedSubmissionsBanner
+          batchId={batch.id}
+          classId={batch.classId}
+          submissions={displayedSubmissions}
         />
       )}
 

@@ -8,6 +8,7 @@ import { cn } from '@/components/ui/utils';
 import { IconButton } from '@/components/ui/icon-button';
 import { SubmissionPdfMenu } from '../lesson-print/SubmissionPdfMenu';
 import { ClearCelebration } from '@/components/ui/motion';
+import { GradeStudentClaim } from './GradeStudentClaim';
 import type { GradeWorkspaceModel } from '../SubmissionGradePage';
 
 export function GradeHeader({ model }: { model: GradeWorkspaceModel }) {
@@ -48,6 +49,9 @@ export function GradeHeader({ model }: { model: GradeWorkspaceModel }) {
         <h1 className="min-w-0 max-w-[96px] truncate font-display text-sm font-semibold text-[var(--ink-primary)] sm:max-w-[260px] sm:text-[15px]">
           {submission.label}
         </h1>
+        {batch && (
+          <GradeStudentClaim batchId={batch.id} classId={batch.classId} submission={submission} />
+        )}
 
         {isCurrentSubmission && submission.status === 'done' && results.length > 0 && (
           <span data-slot="grade-review-progress" className="shrink-0 whitespace-nowrap text-[12px] tabular-nums text-[var(--ink-secondary)] sm:text-xs">

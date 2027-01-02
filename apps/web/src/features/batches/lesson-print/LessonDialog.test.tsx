@@ -29,7 +29,10 @@ function dialog(dirty = () => false) {
 it('四页讲评使用选中的原卷页，版面就绪后可调用浏览器打印', async () => {
   const print = vi.spyOn(window, 'print').mockImplementation(() => {});
   dialog();
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: '2' } });
+  const combo = screen.getByRole('combobox');
+  fireEvent.pointerDown(combo, { button: 0, ctrlKey: false });
+  fireEvent.click(combo);
+  fireEvent.click(await screen.findByRole('option', { name: '第 2 页' }));
   const button = screen.getByRole('button', { name: '打印 / 另存为 PDF' });
   await waitFor(() => expect(button).toBeEnabled());
   expect(document.querySelectorAll('.lp-page')).toHaveLength(4);

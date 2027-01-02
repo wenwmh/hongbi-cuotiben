@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Button, buttonVariants, ModalDialog } from '@/components/ui/primitives';
+import { Button, buttonVariants, ModalDialog, Select } from '@/components/ui/primitives';
 import { MathText, formatMathSummaryText } from '@/components/MathText';
 import { sanitizeSvgClient } from '@/components/SvgFigure';
 import { api } from '@/lib/api';
@@ -131,23 +131,23 @@ export default function LessonDialog({ source, studentId, classId, dirty, close 
       <div className="grid gap-3 text-sm">
         <p>浏览器打印请选择 A4 纸张、100% 缩放，关闭浏览器页眉页脚。</p>
         {evidence.pages.length > 1 && (
-          <label>本题跨页，选择第 1 页展示的原卷页
-            <select value={evidence.selectedPage} onChange={e => setPage(Number(e.target.value))}>
-              {evidence.pages.map(p => <option value={p} key={p}>第 {p} 页</option>)}
-            </select>
+          <label className="grid gap-1">本题跨页，选择第 1 页展示的原卷页
+            <Select value={String(evidence.selectedPage)} onChange={e => setPage(Number(e.target.value))}>
+              {evidence.pages.map(p => <option value={String(p)} key={p}>第 {p} 页</option>)}
+            </Select>
           </label>
         )}
         {similar.isError ? <div className="flex flex-wrap items-center gap-2">
           <p role="alert">迁移题读取失败，可继续打印，第 2 页将保留同类巩固区。</p>
           <Button size="sm" disabled={similar.isFetching} onClick={() => void similar.refetch()}>重试</Button>
         </div> : similar.data?.length ? <>
-          <label>迁移练习
-            <select className="block w-full" value={index} onChange={e => setIndex(Number(e.target.value))}>
+          <label className="grid gap-1">迁移练习
+            <Select className="w-full" value={String(index)} onChange={e => setIndex(Number(e.target.value))}>
               {similar.data.map((item, i) => (
-                <option value={i} key={i}>{formatMathSummaryText(item.stemLatex)}</option>
+                <option value={String(i)} key={i}>{formatMathSummaryText(item.stemLatex)}</option>
               ))}
-              <option value={-1}>同类巩固留白</option>
-            </select>
+              <option value="-1">同类巩固留白</option>
+            </Select>
           </label>
           {practice && <MathText text={practice.stemLatex} />}
           {practice?.answerLatex && <label>

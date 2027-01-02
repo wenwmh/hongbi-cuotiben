@@ -85,7 +85,7 @@ export function DecisionPanel({
     enabled: canCheckPaper && Boolean(classId),
   });
   const group = classId
-    ? classes.data?.find((item) => item.id === classId)?.name ?? '班级 ' + classId
+    ? classes.data?.find((item) => item.id === classId)?.name ?? '所属班级'
     : batchTitle || '自由批改';
   const mastery = result.maxScore === 0;
   const basis = points(result);

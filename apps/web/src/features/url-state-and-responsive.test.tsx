@@ -578,7 +578,13 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     mockApi.listPapers.mockResolvedValue([]);
     const { router } = renderApp([path]);
 
-    fireEvent.click(await screen.findByRole('button', { name: trigger }));
+    if (path === '/batches/b1') {
+      const moreBtn = await screen.findByRole('button', { name: '更多批次操作' });
+      fireEvent.keyDown(moreBtn, { key: 'Enter' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: trigger }));
+    } else {
+      fireEvent.click(await screen.findByRole('button', { name: trigger }));
+    }
     const dialog = within(await screen.findByRole('dialog'));
     fireEvent.click(await dialog.findByRole('button', { name: '前往试卷库' }));
 

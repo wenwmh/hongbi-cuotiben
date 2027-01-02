@@ -2,7 +2,6 @@ import { Link } from 'react-router-dom';
 import {
   Printer,
   RotateCw,
-  ChevronDown,
   Scissors,
   Merge,
   Trash2,
@@ -12,12 +11,6 @@ import {
 } from 'lucide-react';
 import { formatQuestionHeading } from '@/lib/format';
 import { Button } from '@/components/ui/primitives';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import type { GradeCardProps } from './gradeCard';
 import type { GradeDraft } from './useGradeDraft';
 import type { GradeWrites } from './useGradeWrites';
@@ -89,42 +82,34 @@ export function GradeTools({ card, draft, writes, evidence }: {
             以此题校准全班
           </Button>
         )}
-        <div className="inline-flex items-center">
+        <div className="inline-flex items-center gap-0.5">
           <Button
             size="sm"
             variant="ghost"
             disabled={busy}
             title="一键以高清原图和本批模板立即重批此题（不锁整卷）"
             onClick={() => onQuickRegrade(item)}
-            className="h-6 max-sm:min-h-[40px] rounded-r-none px-2 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+            className="h-6 max-sm:min-h-[40px] px-2 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           >
             <RotateCw className={`h-3 w-3 ${isRegrading ? 'animate-spin' : ''}`} />
             {isRegrading ? '重批中' : 'AI 重批此题'}
           </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy || !onOpenCustomRegrade}
-                aria-label={`${questionTitle}更多重批选项`}
-                title={
-                  onOpenCustomRegrade
-                    ? '带补充口径或临时切换模板重批'
-                    : '批次信息同步完成后可选择批改模板重批'
-                }
-                className="h-6 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-l-none px-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-              >
-                <ChevronDown className="h-3 w-3" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => onOpenCustomRegrade?.(item)}>
-                <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
-                带补充口径 / 换模板重批…
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy || !onOpenCustomRegrade}
+            aria-label={`${questionTitle}带补充口径重批`}
+            title={
+              onOpenCustomRegrade
+                ? '带补充口径或临时切换模板重批'
+                : '批次信息同步完成后可选择批改模板重批'
+            }
+            onClick={() => onOpenCustomRegrade?.(item)}
+            className="h-6 max-sm:min-h-[40px] px-1.5 text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            <span>带口径重批</span>
+          </Button>
         </div>
 
         <div className="ml-0.5 inline-flex items-center gap-0.5 border-l border-[var(--border-default)] pl-1.5">

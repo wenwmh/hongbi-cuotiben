@@ -312,7 +312,7 @@ export function AdminUsersPage() {
                                   {u.stats.hasUnpriced && (u.stats.estimatedCostUsd > 0 ? ' · 部分未定价' : ' · 未定价')}
                                 </p>
                                 {quota && <>
-                                  <p>今日（UTC） {quota.todayRequests} 次 · {quota.todayTokens.toLocaleString()} tok</p>
+                                  <p title="按协调世界时日切统计">今日 {quota.todayRequests} 次 · {quota.todayTokens.toLocaleString()} tok</p>
                                   <p>累计 {quota.totalRequests} 次 · {quota.totalTokens.toLocaleString()} tok</p>
                                 </>}
                               </div>

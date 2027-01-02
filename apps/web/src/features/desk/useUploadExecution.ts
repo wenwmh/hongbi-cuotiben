@@ -8,6 +8,7 @@ import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import { useToast } from '@/app/providers';
 import { runClassAnswerUploadQueue, UploadQueueController } from '../batches/classAnswerUploadQueue';
 import { type PendingSubmissionDraft } from '../batches/ClassAnswerImportConfirmModal';
+import { ensureRosterStudentsByName } from './resolveInlineStudents';
 import type { UploadContext, UploadSession, UploadReportItem } from './useUploadSession';
 
 export function useUploadExecution({ batch, batchId, assignmentReady }: UploadContext, session: UploadSession) {
@@ -31,29 +32,49 @@ export function useUploadExecution({ batch, batchId, assignmentReady }: UploadCo
     uploadAbortRef.current = controller;
     const queueController = new UploadQueueController();
     uploadQueueRef.current = queueController;
-    const queue = [...pendingDrafts];
-    // 全班/压缩包/文件夹导入启用受控并发；旧版自由模式手动批量上传保持逐份，兼容中途取消边界。
-    const maxConcurrency = batch?.classId || importSummary ? 3 : 1;
-    const submittedSourceIds = new Set<string>();
-    const reportByIndex = new Map<number, UploadReportItem>();
-    const failureByLocalId = new Map<string, unknown>();
-    const submissionCreatedByLocalId = new Set<string>();
-    setConfirmOpen(false);
-    setUploading(true);
-    setUploadPaused(false);
-    setUploadStage({ phase: 'preparing', done: 0, total: queue.length });
-    setUploadStatusText(
-      maxConcurrency > 1
-        ? `正在上传并自动启动批改（${queue.length} 份 · 最多并发 ${maxConcurrency} 份）`
-        : `正在上传并自动启动批改（${queue.length} 份）`,
-    );
-    setLastReport(null);
-    setReportDismissed(false);
-    const failedThisRun: PendingSubmissionDraft[] = [];
-    let terminatedByCancel = false;
-    let terminatedBySessionOrUnmount = false;
-
     try {
+      const initialQueue = [...pendingDrafts];
+      let queue = initialQueue;
+      const preFailed: PendingSubmissionDraft[] = [];
+      const inlineNames = batch?.classId
+        ? initialQueue.filter((r) => !r.frozen && !r.studentId && r.createMissingStudent && r.label.trim()).map((r) => r.label.trim())
+        : [];
+      if (batch?.classId && inlineNames.length > 0) {
+        const { idByName, errorByName } = await ensureRosterStudentsByName(batch.classId, inlineNames, queryClient).catch((err) => {
+          push(`自动录入新学生失败：${(err as Error).message}`, 'error');
+          throw err;
+        });
+        queue = [];
+        for (const r of initialQueue) {
+          if (!r.frozen && !r.studentId && r.createMissingStudent && r.label.trim()) {
+            const key = r.label.trim().toLowerCase();
+            const stu = idByName.get(key);
+            if (stu) queue.push({ ...r, studentId: stu.id, createMissingStudent: false, confirmedUnbound: false });
+            else preFailed.push({ ...r, matchNote: errorByName.get(key) || '未能自动建档，请手动确认' });
+          } else {
+            queue.push(r);
+          }
+        }
+      }
+      const maxConcurrency = batch?.classId || importSummary ? 3 : 1;
+      const submittedSourceIds = new Set<string>();
+      const reportByIndex = new Map<number, UploadReportItem>();
+      const failureByLocalId = new Map<string, unknown>();
+      const submissionCreatedByLocalId = new Set<string>();
+      setConfirmOpen(false);
+      setUploading(true);
+      setUploadPaused(false);
+      setUploadStage({ phase: 'preparing', done: 0, total: queue.length });
+      setUploadStatusText(
+        maxConcurrency > 1
+          ? `正在上传并自动启动批改（${queue.length} 份 · 最多并发 ${maxConcurrency} 份）`
+          : `正在上传并自动启动批改（${queue.length} 份）`,
+      );
+      setLastReport(null);
+      setReportDismissed(false);
+      const failedThisRun: PendingSubmissionDraft[] = [...preFailed];
+      let terminatedByCancel = false;
+      let terminatedBySessionOrUnmount = false;
       const result = await runClassAnswerUploadQueue(
         queue,
         async (row, i, signal) => {

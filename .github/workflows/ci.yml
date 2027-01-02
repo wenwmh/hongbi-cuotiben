@@ -89,7 +89,7 @@ jobs:
           BASE_REV: ${{ steps.paths.outputs.base_rev }}
         run: |
           node --test scripts/__tests__/test-guard.test.mjs
-          node scripts/test-guard.mjs
+          node scripts/test-guard.mjs --base "$BASE_REV"
           node scripts/size-ratchet.mjs --base "$BASE_REV"
 
   backend-go:
@@ -355,7 +355,7 @@ jobs:
       - name: Check DESIGN.md and shift-left frontend contract rules
         run: |
           node --test scripts/__tests__/arch-guard.test.mjs scripts/__tests__/shift-left-contracts.test.mjs
-          node scripts/arch-guard.mjs
+          node scripts/arch-guard.mjs --base "$BASE_REV"
 
       - name: Build @hongbi/schema, typecheck, run Vitest, and build @hongbi/web
         run: |

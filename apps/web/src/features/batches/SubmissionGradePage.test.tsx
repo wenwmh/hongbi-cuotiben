@@ -169,7 +169,7 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     fireEvent.keyDown(input, { key: 'ArrowDown', altKey: true });
     fireEvent.keyDown(screen.getByLabelText('第 2 题得分'), { key: 'ArrowDown', altKey: true });
     await waitFor(() => expect(api.patchResult).toHaveBeenCalledTimes(1));
-    Object.assign(a.results[0], { score: 3, status: 'ok' });
+    Object.assign(a.results[0], { score: 3, status: 'ok', verdict: 'partial' });
     a.totalScore = 5;
     a.needsReviewCount = 2;
     await act(async () => patch.resolve(a.results[0]));

@@ -576,9 +576,8 @@ describe('教师首页按教学任务创建', () => {
     await act(async () => resolvePapers([{ id: 'new-paper', ownerId: 'teacher', title: '新练习卷', status: 'done' }]));
     await waitFor(() => expect(screen.getByRole('combobox', { name: '关联题库试卷' })).toHaveTextContent('新练习卷'));
     expect(screen.getByRole('combobox', { name: '目标班级' })).toHaveTextContent('二班');
-    expect(button('发布班级在线作业')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByLabelText(/作业标题/)).toHaveValue('二次练习');
     expect(button('发布班级作业')).toBeEnabled();
+    expect(screen.getByLabelText(/作业标题/)).toHaveValue('二次练习');
     expect(router.state.location.search).toBe('?classId=c2');
   });
 

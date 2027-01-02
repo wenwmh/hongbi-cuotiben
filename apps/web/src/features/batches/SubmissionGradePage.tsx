@@ -158,6 +158,7 @@ function SubmissionEditor() {
       <>
         <SameQuestionSpeedGrader
           {...speedSession}
+          batchId={batchId}
           submissionId={submissionId}
           submission={isCurrentSubmission ? submission : undefined}
           failed={subQuery.isError}

@@ -84,8 +84,7 @@ export function CreateDialog({ model, actions }: { model: TeacherDeskModel; acti
       }
     >
       <div className="space-y-4">
-        {!taskCreate && !isCreateSubmitting && actions}
-        {!taskCreate && (
+        {!taskCreate && (actions ? (!isCreateSubmitting && actions) : (
           <SegmentedControl<CreateMode>
             aria-label="选择收卷方式"
             value={createMode}
@@ -102,7 +101,7 @@ export function CreateDialog({ model, actions }: { model: TeacherDeskModel; acti
               { value: 'assignment', label: '发布班级在线作业' },
             ]}
           />
-        )}
+        ))}
         {quickFiles.length > 0 && (
           <div className="space-y-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">

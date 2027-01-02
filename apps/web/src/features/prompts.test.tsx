@@ -470,7 +470,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     expect(within(choices).queryByText(/初二几何严格版/)).toBeNull();
     fireEvent.click(within(choices).getByRole('button', { name: '返回填写' }));
     await waitFor(() => expect(choices).not.toBeInTheDocument());
-    fireEvent.click(dialog.getByRole('button', { name: '教师传卷批改' }));
+    fireEvent.click(dialog.getByRole('button', { name: '批全班答卷' }));
     expect(await dialog.findByRole('button', { name: /本次批改 · 初二几何严格版/ })).toBeInTheDocument();
     fireEvent.change(dialog.getByPlaceholderText(/八年级 3 班/), { target: { value: '周练' } });
     fireEvent.click(dialog.getByRole('button', { name: '创建并进入阅卷' }));
@@ -548,7 +548,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     fireEvent.click(screen.getAllByRole('button', { name: '新建作业' })[0]);
     dialog = within(await screen.findByRole('dialog'));
-    fireEvent.click(dialog.getByRole('button', { name: '发布班级在线作业' }));
+    fireEvent.click(dialog.getByRole('button', { name: '布置作业' }));
     await dialog.findByRole('combobox', { name: '目标班级' });
     fireEvent.click(dialog.getByRole('button', { name: /本次批改 ·/ }));
     expect(dialog.getByRole('button', { name: /本次批改 · 沿用任课教师的批改要求/ })).toBeInTheDocument();
@@ -574,12 +574,14 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     });
 
     renderAt('/batches/b1');
-    const strategyBtn = await screen.findByRole('button', { name: '批改策略' });
+    const moreBtn = await screen.findByRole('button', { name: '更多批次操作' });
+    fireEvent.keyDown(moreBtn, { key: 'Enter' });
+    const strategyItem = await screen.findByRole('menuitem', { name: '批改策略' });
     // 页头不再外露口径与 2400px 工程胶囊，全部收纳进「批改策略」弹窗
     expect(screen.queryByText('口径：初二几何严格版')).toBeNull();
     expect(screen.queryByText('2400px 高清')).toBeNull();
 
-    fireEvent.click(strategyBtn);
+    fireEvent.click(strategyItem);
     const dialog = await screen.findByRole('dialog');
     await selectRadixOption(
       within(dialog).getByRole('combobox', { name: '批改口径模板' }),
@@ -623,12 +625,10 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       expect(mockApi.regradeResult).toHaveBeenLastCalledWith('r1');
     });
 
-    // 2. 点击旁附 DropdownMenu -> 「带补充口径 / 换模板重批…」打开弹窗提交覆盖参数
-    const moreBtn = screen.getByRole('button', { name: '第 14 题更多重批选项' });
-    await waitFor(() => expect(moreBtn).not.toBeDisabled());
-    fireEvent.keyDown(moreBtn, { key: 'Enter' });
-    const customMenuItem = await screen.findByRole('menuitem', { name: /带补充口径 \/ 换模板重批/ });
-    fireEvent.click(customMenuItem);
+    // 2. 点击「带口径重批」打开弹窗提交覆盖参数
+    const customBtn = screen.getByRole('button', { name: '第 14 题带补充口径重批' });
+    await waitFor(() => expect(customBtn).not.toBeDisabled());
+    fireEvent.click(customBtn);
 
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText(/本次单题临时补充口径/), {
@@ -648,10 +648,9 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       });
     });
 
-    // 3. 再次通过下拉菜单打开弹窗，选择「恢复系统默认」显式传 promptTemplateId: null
-    await waitFor(() => expect(moreBtn).not.toBeDisabled());
-    fireEvent.keyDown(moreBtn, { key: 'Enter' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: /带补充口径 \/ 换模板重批/ }));
+    // 3. 再次点击「带口径重批」打开弹窗，选择「恢复系统默认」显式传 promptTemplateId: null
+    await waitFor(() => expect(customBtn).not.toBeDisabled());
+    fireEvent.click(customBtn);
     const dialog2 = await screen.findByRole('dialog');
     await selectRadixOption(
       within(dialog2).getByRole('combobox', { name: '单题重批口径模板' }),
@@ -932,7 +931,9 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     renderAt('/batches/b1');
     expect(await screen.findByText('期中数学直批任务')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '批改策略' }));
+    const moreBtn = screen.getByRole('button', { name: '更多批次操作' });
+    fireEvent.keyDown(moreBtn, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '批改策略' }));
     const dialog = await screen.findByRole('dialog');
     const trigger = within(dialog).getByRole('combobox', { name: '批改口径模板' });
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });

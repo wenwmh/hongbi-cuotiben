@@ -84,7 +84,10 @@ describe('复核队列与判分面板', () => {
     ] });
     click(/手动判分/);
     expect(screen.queryByText('提交各小问判定')).toBeNull();
-    fill('② 掌握情况', 'correct');
+    const partSelect = screen.getByRole('combobox', { name: '② 掌握情况' });
+    fireEvent.pointerDown(partSelect, { button: 0, ctrlKey: false });
+    fireEvent.click(partSelect);
+    fireEvent.click(await screen.findByRole('option', { name: /正确/ }));
     api.patchResult.mockReturnValue(new Promise(() => {}));
     click('提交各小问判定');
     await waitFor(() => expect(api.patchResult).toHaveBeenCalledWith('r1', expect.objectContaining({

@@ -19,6 +19,8 @@ interface ConfirmedAnswer {
   needsRun: boolean;
 }
 
+export const INLINE_CREATE_STUDENT_ID = '__create_student__';
+
 export interface AnswerRow {
   key: number;
   files: File[];
@@ -28,7 +30,7 @@ export interface AnswerRow {
   originalName: string;
   extension: string;
   blockedReason?: string;
-  state: { status: 'unsent'; studentId?: string } | PendingAnswer | ConfirmedAnswer;
+  state: { status: 'unsent'; studentId?: string; createStudentName?: string } | PendingAnswer | ConfirmedAnswer;
 }
 
 function fileNameParts(file: File): { name: string; extension: string } {
@@ -74,6 +76,9 @@ export function answerStudent(row: AnswerRow, students: Student[], classId: stri
   const { state } = row;
   if (state.status !== 'unsent') return state.student;
   if (!classId || state.studentId === '') return unbound;
+  if (state.studentId === INLINE_CREATE_STUDENT_ID && row.name.trim()) {
+    return { id: INLINE_CREATE_STUDENT_ID, username: row.name.trim(), displayName: row.name.trim() };
+  }
   if (state.studentId) return students.find((student) => student.id === state.studentId);
   if (row.requireConfirmation) return undefined;
   const match = matchRosterStudent(row.sourceName, students);

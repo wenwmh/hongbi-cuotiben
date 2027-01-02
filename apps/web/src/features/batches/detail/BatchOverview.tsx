@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/primitives';
 import { BatchDiagnosticOverview, BatchTriageCallout } from '../BatchDiagnosticCanvas';
 import { BatchOnlineAssignmentBar } from '../BatchOnlineAssignmentSection';
 import { BatchAnomaliesBanner } from './BatchAnomaliesBanner';
+import { ReportBlockers } from '../../review/BatchReport';
 import type { useSubmissionActions } from './useSubmissionActions';
 import type { useBatchPapers } from './useBatchPapers';
 import type { useBatchLecture } from './useBatchLecture';
@@ -87,6 +88,7 @@ export function BatchOverview({ detail, actions, papers, lecture }: {
         isOnlineAssignment={Boolean(assignmentDetail)}
         returnableCount={assignmentRosterStats?.counts.ready_to_return ?? 0}
         runningCount={Math.max(summary.running, assignmentRosterStats?.counts.grading ?? 0)}
+        gate={batch.reportGate ?? null}
         onRequestBatchReturn={
           assignmentDetail
             ? () => {
@@ -151,11 +153,12 @@ export function BatchOverview({ detail, actions, papers, lecture }: {
             </div>
 
             {batch.classId && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   size="sm"
                   variant={batch.published ? 'primary' : 'secondary'}
                   loading={publishMutation.isPending}
+                  disabled={!batch.published && batch.reportGate?.canGenerate === false}
                   onClick={() => publishMutation.mutate({ published: !batch.published })}
                 >
                   {batch.published ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
@@ -174,6 +177,15 @@ export function BatchOverview({ detail, actions, papers, lecture }: {
             )}
           </div>
         )
+      )}
+      {batch.classId && !assignmentDetail && !batch.published && batch.reportGate?.canGenerate === false && (
+        <div
+          data-slot="publish-gate-blockers"
+          className="rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/75 px-4 py-2.5 text-xs text-[var(--ink-primary)]"
+        >
+          <p className="mb-1 font-medium text-[var(--verdict-review)]">暂不可发布成绩，请先处理以下待核项：</p>
+          <ReportBlockers gate={batch.reportGate} batchId={batch.id} />
+        </div>
       )}
     </>
   );

@@ -27,7 +27,7 @@ export function mergeResultIntoSubmissionCache(
       ...prev,
       totalScore: Math.round(nextResults.reduce((sum, r) => sum + (r.score ?? 0), 0) * 100) / 100,
       maxScore: Math.round(nextResults.reduce((sum, r) => sum + r.maxScore, 0) * 100) / 100,
-      needsReviewCount: nextResults.filter(requiresReview).length,
+      needsReviewCount: nextResults.filter(requiresReview).length + (prev.gradingAnomalies?.length ?? 0),
       updatedAt: updated.updatedAt,
       results: nextResults,
     };

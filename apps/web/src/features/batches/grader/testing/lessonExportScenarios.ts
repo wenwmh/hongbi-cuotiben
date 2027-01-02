@@ -36,7 +36,7 @@ export async function retryLessonLookup() {
   expect(await screen.findByText(/迁移题读取失败/)).toBeVisible();
   expect(screen.queryByText(/暂无迁移题/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '重试' }));
-  expect(await screen.findByRole('option', { name: '求三角形面积' })).toBeInTheDocument();
+  expect(await screen.findByRole('combobox')).toHaveTextContent('求三角形面积');
   expect(screen.queryByText(/迁移题读取失败/)).toBeNull();
   expect(api.listMistakes).toHaveBeenCalledTimes(2);
 }

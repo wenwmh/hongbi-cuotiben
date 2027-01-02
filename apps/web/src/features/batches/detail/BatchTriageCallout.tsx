@@ -1,8 +1,9 @@
 import { useMemo } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import type { BatchDetail, Submission } from '@hongbi/schema';
 import { ArrowRight, Send } from 'lucide-react';
+import { api } from '@/lib/api';
 import { Button } from '@/components/ui/primitives';
 
 export function BatchTriageCallout({
@@ -12,6 +13,7 @@ export function BatchTriageCallout({
   isOnlineAssignment,
   returnableCount,
   runningCount,
+  gate: gateProp,
   onRequestBatchReturn,
 }: {
   batchId: string;
@@ -20,10 +22,16 @@ export function BatchTriageCallout({
   isOnlineAssignment: boolean;
   returnableCount: number;
   runningCount: number;
+  gate?: BatchDetail['reportGate'] | null;
   onRequestBatchReturn?: () => void;
 }) {
   const navigate = useNavigate();
-  const gate = useQueryClient().getQueryData<BatchDetail>(['batch', batchId])?.reportGate;
+  const batchQuery = useQuery({
+    queryKey: ['batch', batchId],
+    queryFn: () => api.getBatch(batchId),
+    enabled: Boolean(batchId) && gateProp === undefined,
+  });
+  const gate = gateProp ?? batchQuery.data?.reportGate ?? undefined;
   const reviewSubs = useMemo(
     () => submissions.filter((s) => s.status === 'done' && s.needsReviewCount > 0),
     [submissions],

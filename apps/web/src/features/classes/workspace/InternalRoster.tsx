@@ -29,7 +29,7 @@ export function InternalRoster({ classId, name }: { classId: string; name: strin
 
   return <>
     <Button size="sm" variant="primary" onClick={() => setOpen(true)}>
-      <Plus className="h-4 w-4" />录入学生名单（内部批改）
+      <Plus className="h-4 w-4" />录入学生名单
     </Button>
     <ModalDialog open={open} onOpenChange={setOpen} preventClose={save.isPending}
       title={'录入学生名单 · ' + name} description="每行一个姓名。同班重名请在姓名后加学号区分。"

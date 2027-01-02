@@ -124,7 +124,7 @@ export function useUploadSession({ batch, assignmentDetail }: UploadContext) {
       pendingDrafts.some(
         (d) =>
           Boolean(d.blockedReason) ||
-          (batch?.classId && !d.studentId && !d.confirmedUnbound) ||
+          (batch?.classId && !d.studentId && !d.confirmedUnbound && !(d.createMissingStudent && d.label.trim().length > 0)) ||
           (d.studentId &&
             (duplicatePendingStudentIds.has(d.studentId) || isExistingStudentConflict(d.studentId, d.localId))),
       ),

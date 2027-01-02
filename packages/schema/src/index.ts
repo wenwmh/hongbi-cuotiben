@@ -4,7 +4,7 @@ import { displayName, loginName, onboardRequest as loginRosterRequest } from './
 import { canonicalQuestionSlotNo, normalizeQuestionNo } from './questionNo.js';
 import { documentPage, spatialRegion } from './spatial.js';
 import {
-  count, empty, id, latex, noNul, optionalId, page, questionNo, safeLatex, safeText, safeTrimmed, score, title,
+  count, date, empty, id, latex, noNul, optionalId, page, questionNo, safeLatex, safeText, safeTrimmed, score, title,
 } from './fields.js';
 import { snapshotFigureUrl, studentMistakeSource } from './studentMistake.js';
 import {
@@ -138,7 +138,6 @@ export const recropAnswerSliceInput = z.strictObject({
   expectedUpdatedAt: z.string().min(1).max(64).optional(),
 });
 export type RecropAnswerSliceInput = z.input<typeof recropAnswerSliceInput>;
-const date = z.iso.datetime();
 export const role = z.enum(['admin', 'teacher', 'student']);
 export const brandConfig = z.object({
   name: safeTrimmed(1, 64),
@@ -457,27 +456,30 @@ export const poolStatus = z.enum(['verified', 'candidate', 'incomplete']);
 export const optionLayout = z.enum(['auto', 'inline-4', 'grid-2', 'list', 'in_stem_figure']);
 export const answerSource = z.enum(['official', 'ai_generated', 'teacher', 'none']);
 export const figureKind = z.enum(['none', 'geometry', 'function_plot', 'chart', 'circuit', 'illustration']);
+export * from './readiness.js';
+export * from './draftStandard.js';
+import { calibrationExample, draftStandard } from './draftStandard.js';
+import { questionReadiness } from './readiness.js';
 export const structuredOption = z.strictObject({
   key: safeTrimmed(1, 16),
   contentLatex: latex.default(''),
   figureSvg: latex.nullable().default(null),
   figureImageKey: z.string().nullable().default(null),
+  hasFigureSvg: z.boolean().optional(),
 });
 export const questionPart = z.strictObject({
-  id,
-  partNo: questionNo,
+  id, partNo: questionNo,
   optionsJson: z.array(latex).max(40).optional(),
   figureKind: figureKind.optional(),
   kind: z.enum(['choice', 'boolean', 'fill', 'written']).default('written'),
-  maxScore: score,
-  stemLatex: latex.min(1),
+  maxScore: score, stemLatex: latex.min(1),
   structuredOptions: z.array(structuredOption).max(20).default([]),
   optionLayout: optionLayout.default('auto'),
-  answerLatex: empty,
-  analysisLatex: empty,
+  answerLatex: empty, analysisLatex: empty,
   rubric: rubricList.default([]),
   figureSvg: latex.nullable().default(null),
   figureImageKey: z.string().nullable().default(null),
+  hasFigureSvg: z.boolean().optional(),
 });
 function partsList<T extends z.ZodType<{ id: string; partNo: string }>>(part: T) {
   return z.array(part).max(20).refine((items) => {
@@ -605,6 +607,7 @@ export const poolQuestion = z.object({
   classApplicableCount: count.optional(),
   assemblyCount: count.optional(),
   pendingVector: z.boolean().optional(),
+  readiness: questionReadiness.optional(),
   id,
   ownerId: id,
   poolStatus: poolStatus.default('verified'),
@@ -785,73 +788,6 @@ export const batchAiSummary = z.object({
   teachingAdvice: z.array(z.string()).default([]),
 });
 export type BatchAiSummary = z.output<typeof batchAiSummary>;
-export const draftStandardQuestion = z.strictObject({
-  no: questionNo,
-  kind: z.enum(['choice', 'boolean', 'fill', 'written']).default('written'),
-  maxScore: score,
-  stemLatex: safeText(100000).default(''),
-  answerLatex: safeText(100000).default(''),
-  analysisLatex: safeText(100000).default(''),
-  rubric: rubricList.default([]),
-});
-export const draftStandardQuestionsList = z
-  .array(draftStandardQuestion)
-  .max(500)
-  .refine((items) => {
-    const seen = new Set<string>();
-    for (const item of items) {
-      const k = normalizeQuestionNo(item.no);
-      if (seen.has(k)) return false;
-      seen.add(k);
-    }
-    return true;
-  }, '草稿标准中存在重复题号');
-export const draftStandardStatus = z.enum(['solving', 'ready', 'failed']);
-export const draftStandard = z.strictObject({
-  status: draftStandardStatus,
-  sourceSubmissionId: optionalId,
-  solvingToken: id.nullable().default(null),
-  solvingOwner: z.enum(['inline', 'job']).nullable().default(null),
-  solvingStartedAt: date.nullable().default(null),
-  generatedAt: date.nullable().default(null),
-  updatedAt: date,
-  error: safeText(4000).nullable().default(null),
-  questions: draftStandardQuestionsList.default([]),
-});
-export const draftStandardPatch = z.strictObject({
-  questions: draftStandardQuestionsList.refine((arr) => arr.length >= 1, '草稿标准至少包含 1 道题目'),
-  expectedUpdatedAt: z.string().min(1).max(64).nullable().optional(),
-});
-export const solveAnchorInput = z.strictObject({
-  submissionId: id.optional(),
-});
-export const calibrationExample = z.strictObject({
-  sourceResultId: id,
-  studentLabel: safeText(200),
-  score,
-  maxScore: score,
-  verdict,
-  studentAnswerLatex: safeText(4000).default(''),
-  studentSteps: z.array(safeText(1000)).max(20).default([]),
-  stepScores: stepScoresList.default([]),
-  stepScoresOverridden: z.boolean().default(false),
-  errorTag: errorTag.nullable().default(null),
-  comment: safeText(2000).default(''),
-});
-export const calibrateQuestionInput = z.strictObject({
-  questionNo, paperQuestionId: id.nullable().optional(),
-  exampleResultIds: z.array(id).min(1).max(3)
-    .refine((ids) => new Set(ids).size === ids.length, '校准判例 ID 不可重复')
-    .optional(),
-  instructions: safeLatex.optional(),
-  includeAlreadyOverridden: z.boolean().default(false),
-});
-export type DraftStandardQuestion = z.output<typeof draftStandardQuestion>;
-export type DraftStandard = z.output<typeof draftStandard>;
-export type DraftStandardPatch = z.input<typeof draftStandardPatch>;
-export type SolveAnchorInput = z.input<typeof solveAnchorInput>;
-export type CalibrationExample = z.output<typeof calibrationExample>;
-export type CalibrateQuestionInput = z.input<typeof calibrateQuestionInput>;
 export const batch = z.object({
   ...assessmentFields,
   id,
@@ -947,6 +883,7 @@ export const submission = z.object({
   batchId: id,
   studentId: optionalId,
   label: title,
+  detectedStudentName: z.string().nullable().optional(),
   sourceFiles: sources,
   status: submissionStatus.default('queued'),
   totalScore: z.number().nullable().default(null),
@@ -958,8 +895,10 @@ export const submission = z.object({
   gradingAnomalies: z.array(gradingAnomaly).nullable().optional(),
   ...progress,
 });
-export const submissionPatch = z.strictObject({ studentId: id.nullable().optional(), label: title.optional(), dismissAnomalies: z.boolean().optional() })
-  .refine((patch) => patch.studentId !== undefined || patch.label !== undefined || patch.dismissAnomalies === true);
+export const submissionPatch = z.strictObject({
+  studentId: id.nullable().optional(), label: title.optional(),
+  dismissAnomalies: z.boolean().optional(), createStudentName: safeTrimmed(1, 200).optional(),
+}).refine((p) => p.studentId !== undefined || p.label !== undefined || p.dismissAnomalies === true || p.createStudentName !== undefined);
 export type SubmissionPatch = z.input<typeof submissionPatch>;
 export const createSubmission = submission
   .pick({ label: true, studentId: true })
@@ -1246,6 +1185,7 @@ const questionSearchFields = {
   occurrences: z.array(occurrence).optional(),
   hasEmbedding: z.boolean().optional(),
   matchMeta: mistakeMatchMeta.nullable().optional(),
+  readiness: questionReadiness.optional(),
 };
 export const poolQuestionView = poolQuestion.extend(questionSearchFields);
 export type PoolQuestionView = z.output<typeof poolQuestionView>;
@@ -1388,6 +1328,7 @@ export const assignment = z.object({
   description: safeText(4000).default(''),
   attachments: z.array(sourceAsset).max(20).default([]),
   dueAt: date.nullable().default(null),
+  allowLate: z.boolean().optional(),
   allowResubmit: z.boolean().default(true),
   status: assignmentStatus.default('open'),
   createdAt: date,
@@ -1415,6 +1356,7 @@ export const createAssignmentInput = z.strictObject({
   description: safeText(4000).default(''),
   attachments: z.array(uploadFile).max(20).default([]),
   dueAt: date.nullable().optional(),
+  allowLate: z.boolean().optional(),
   allowResubmit: z.boolean().default(true),
   paperId: id.nullable().optional(),
   providerId: id.nullable().optional(),
@@ -1431,6 +1373,7 @@ export const updateAssignmentInput = z
     title: title.optional(),
     description: safeText(4000).optional(),
     dueAt: date.nullable().optional(),
+    allowLate: z.boolean().optional(),
     allowResubmit: z.boolean().optional(),
     status: assignmentStatus.optional(),
     showAnswers: z.boolean().optional(),
@@ -1438,6 +1381,7 @@ export const updateAssignmentInput = z
   .refine((v) => Object.keys(v).length > 0, '请提供至少一项需要修改的字段');
 export const gradeAssignmentInput = z.strictObject({
   studentIds: z.array(id).min(1).max(200).optional(),
+  allowDuplicates: z.boolean().optional(),
 });
 export const returnAssignmentInput = z.strictObject({
   studentIds: z.array(id).min(1).max(200).optional(),
