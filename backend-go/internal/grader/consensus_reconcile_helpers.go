@@ -2,7 +2,11 @@ package grader
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
@@ -88,9 +92,87 @@ type consensusObs struct {
 }
 
 type consensusRecallPlan struct {
-	Row          *consensusRowSnap
-	Prompts      []string
-	FocusPartNos []string
+	Row             *consensusRowSnap
+	Prompts         []string
+	FocusPartNos    []string
+	ConsensusGroups []ConsensusGroupSummary
+}
+
+func buildConsensusGroupSummary(batchID, slotID, qNorm, partNorm, partNo, canonKey string, grp []consensusObs, peerCount int) ConsensusGroupSummary {
+	scope := "q:" + qNorm
+	if sid := strings.TrimSpace(slotID); sid != "" {
+		scope = "slot:" + sid
+	}
+	if partNorm != "" {
+		scope += "|p:" + partNorm
+	}
+	rawKey := fmt.Sprintf("cg:%s|%s|%s", batchID, scope, canonKey)
+	groupKey := rawKey
+	if len(groupKey) > 160 {
+		sum := sha256.Sum256([]byte(rawKey))
+		groupKey = TruncateRunes(fmt.Sprintf("cg:%s|%s|", batchID, scope), 120) + hex.EncodeToString(sum[:16])
+	}
+	bestAns := ""
+	for _, ob := range grp {
+		cand := strings.TrimSpace(ob.RawAns)
+		if cand == "" {
+			continue
+		}
+		if bestAns == "" || len([]rune(cand)) < len([]rune(bestAns)) || (len([]rune(cand)) == len([]rune(bestAns)) && cand < bestAns) {
+			bestAns = cand
+		}
+	}
+	if bestAns == "" {
+		bestAns = canonKey
+	}
+	return ConsensusGroupSummary{
+		ConsensusGroupKey: groupKey,
+		CanonicalAnswer:   TruncateRunes(bestAns, 120),
+		PeerCount:         peerCount,
+		PartNo:            partNo,
+	}
+}
+
+func mergeConsensusGroups(existing, incoming []ConsensusGroupSummary) []ConsensusGroupSummary {
+	byKey := make(map[string]ConsensusGroupSummary, len(existing)+len(incoming))
+	for _, g := range existing {
+		if g.ConsensusGroupKey != "" {
+			byKey[g.ConsensusGroupKey] = g
+		}
+	}
+	for _, g := range incoming {
+		if g.ConsensusGroupKey == "" {
+			continue
+		}
+		if prev, ok := byKey[g.ConsensusGroupKey]; !ok || g.PeerCount > prev.PeerCount {
+			byKey[g.ConsensusGroupKey] = g
+		}
+	}
+	out := make([]ConsensusGroupSummary, 0, len(byKey))
+	for _, g := range byKey {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].PeerCount != out[j].PeerCount {
+			return out[i].PeerCount > out[j].PeerCount
+		}
+		return out[i].ConsensusGroupKey < out[j].ConsensusGroupKey
+	})
+	return out
+}
+
+func applyConsensusGroupsToEvidence(ev *ReviewEvidence, groups []ConsensusGroupSummary) {
+	if ev == nil || len(groups) == 0 {
+		return
+	}
+	merged := mergeConsensusGroups(ev.ConsensusGroups, groups)
+	if len(merged) == 0 {
+		return
+	}
+	ev.ConsensusGroups = merged
+	ev.ConsensusGroupKey = merged[0].ConsensusGroupKey
+	ev.CanonicalAnswer = merged[0].CanonicalAnswer
+	ev.PeerCount = merged[0].PeerCount
 }
 
 type pendingConsensusSlice struct {

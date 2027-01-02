@@ -12,6 +12,7 @@ import (
 	"github.com/pgvector/pgvector-go"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
@@ -63,16 +64,16 @@ func ensureAutoDraftPaperTx(
 		sort.Slice(draftOrder, func(i, j int) bool { return CompareQuestionNos(draftOrder[i].No, draftOrder[j].No) < 0 })
 	}
 	nextOrder := int32(len(existing))
-	insertDraftSlot := func(no, kind string, maxSc float64, rawStem, ansLatex, anaLatex string, rubric []RubricItem) error {
+	insertDraftSlot := func(no, kind string, maxSc float64, rawStem, ansLatex, anaLatex string, rubric []RubricItem, confirmed bool) error {
 		key := NormalizeQuestionNo(no)
 		hasStem := !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 &&
-			!strings.Contains(rawStem, "自由直批占位") && !strings.Contains(rawStem, "纯答题卡占位")
+			!domainpolicy.IsPlaceholderStem(rawStem, no)
 		poolStatus := "candidate"
 		if !hasStem {
 			poolStatus = "incomplete"
 		}
 		stemLatex := rawStem
-		if stemLatex == "" {
+		if !hasStem {
 			if hasAnswerSheetNotice {
 				stemLatex = fmt.Sprintf("第 %s 题（纯答题卡占位，待关联正式试卷）", no)
 			} else {
@@ -86,7 +87,9 @@ func ensureAutoDraftPaperTx(
 			rubric = []RubricItem{}
 		}
 		ansSrc := "none"
-		if ansLatex != "" || anaLatex != "" {
+		if confirmed {
+			ansSrc = "teacher"
+		} else if ansLatex != "" || anaLatex != "" {
 			ansSrc = "ai_generated"
 		}
 		normText := agent.NormalizeLatexForSearch(stemLatex, nil)
@@ -127,7 +130,7 @@ func ensureAutoDraftPaperTx(
 		if _, exists := pqByNorm[key]; exists {
 			continue
 		}
-		if err := insertDraftSlot(dq.No, dq.Kind, dq.MaxScore, strings.TrimSpace(dq.StemLatex), dq.AnswerLatex, dq.AnalysisLatex, dq.Rubric); err != nil {
+		if err := insertDraftSlot(dq.No, dq.Kind, dq.MaxScore, strings.TrimSpace(dq.StemLatex), dq.AnswerLatex, dq.AnalysisLatex, dq.Rubric, isDraftQuestionTeacherConfirmed(dq)); err != nil {
 			return nil, err
 		}
 	}
@@ -138,11 +141,16 @@ func ensureAutoDraftPaperTx(
 		}
 		key := NormalizeQuestionNo(row.QuestionNo)
 		dq, hasDQ := draftByNorm[key]
-		rawStem := strings.TrimSpace(firstNonEmpty(dq.StemLatex, derefStr(row.WrongExcerptLatex)))
-		hasStem := !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 &&
-			!strings.Contains(rawStem, "自由直批占位") && !strings.Contains(rawStem, "纯答题卡占位")
+		// Never upgrade or seed a pool question stem from student WrongExcerptLatex;
+		// only a non-placeholder DraftStandard stem (dq.StemLatex) is eligible.
+		rawStem := ""
+		if hasDQ {
+			rawStem = strings.TrimSpace(dq.StemLatex)
+		}
 		if existingPQ, exists := pqByNorm[key]; exists {
-			if hasStem && existingPQ.QuestionID != "" {
+			canUpgradeStem := hasDQ && !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 &&
+				!domainpolicy.IsPlaceholderStem(rawStem, existingPQ.No)
+			if canUpgradeStem && existingPQ.QuestionID != "" {
 				poolQ, err := q.GetQuestionByID(ctx, existingPQ.QuestionID)
 				if db.IsNotFound(err) {
 					continue
@@ -150,7 +158,7 @@ func ensureAutoDraftPaperTx(
 				if err != nil {
 					return nil, err
 				}
-				placeholder := poolQ.PoolStatus == "candidate" && poolQ.StemLatex == draftPlaceholder(existingPQ.No)
+				placeholder := poolQ.PoolStatus == "candidate" && domainpolicy.IsPlaceholderStem(poolQ.StemLatex, existingPQ.No)
 				if poolQ.PoolStatus == "incomplete" || placeholder {
 					normText := agent.NormalizeLatexForSearch(rawStem, nil)
 					fp := figures.ComputeQuestionFingerprint(poolQ.Kind, rawStem, nil, nil, nil)
@@ -179,10 +187,12 @@ func ensureAutoDraftPaperTx(
 		kind, maxSc := "written", row.MaxScore
 		var rubric []RubricItem
 		ansLatex, anaLatex := "", ""
+		confirmed := false
 		if hasDQ {
 			kind, maxSc, rubric, ansLatex, anaLatex = dq.Kind, dq.MaxScore, dq.Rubric, dq.AnswerLatex, dq.AnalysisLatex
+			confirmed = isDraftQuestionTeacherConfirmed(dq)
 		}
-		if err := insertDraftSlot(row.QuestionNo, kind, maxSc, rawStem, ansLatex, anaLatex, rubric); err != nil {
+		if err := insertDraftSlot(row.QuestionNo, kind, maxSc, rawStem, ansLatex, anaLatex, rubric, confirmed); err != nil {
 			return nil, err
 		}
 	}
@@ -190,7 +200,8 @@ func ensureAutoDraftPaperTx(
 }
 
 // isUneditedAutoAnchoredDraft reports whether ds is an AI auto-anchored DraftStandard
-// that has never been manually edited/confirmed by a teacher via PATCH /draft-standard.
+// without any clean teacher-confirmed question (preferring per-question TeacherConfirmed /
+// AnswerSource=="teacher" over whole-pack UpdatedAt != GeneratedAt heuristics).
 func isUneditedAutoAnchoredDraft(ds *DraftStandard) bool {
 	if ds == nil {
 		return false
@@ -200,6 +211,26 @@ func isUneditedAutoAnchoredDraft(ds *DraftStandard) bool {
 	}
 	if ds.GeneratedAt == nil || strings.TrimSpace(*ds.GeneratedAt) == "" {
 		return false
+	}
+	if hasDraftQuestionTrustMetadata(ds) {
+		for _, dq := range ds.Questions {
+			if isDraftQuestionTeacherConfirmed(dq) {
+				return false
+			}
+		}
+		return true
+	}
+	if len(ds.Questions) > 0 {
+		allWarned := true
+		for _, dq := range ds.Questions {
+			if !domainpolicy.HasUnresolvedWarning(dq.AnalysisLatex, nil) {
+				allWarned = false
+				break
+			}
+		}
+		if allWarned {
+			return true
+		}
 	}
 	genRaw := strings.TrimSpace(*ds.GeneratedAt)
 	updRaw := strings.TrimSpace(ds.UpdatedAt)
@@ -216,8 +247,26 @@ func activeDraftStandardForBatch(b sqlcgen.Batch) *DraftStandard {
 	if ds == nil || ds.Status != "ready" || len(ds.Questions) == 0 {
 		return nil
 	}
-	if !b.SolveBeforeGrade && isUneditedAutoAnchoredDraft(ds) {
-		return nil
+	if !b.SolveBeforeGrade {
+		if isUneditedAutoAnchoredDraft(ds) {
+			return nil
+		}
+		if ds.SourceSubmissionID != nil && strings.TrimSpace(*ds.SourceSubmissionID) != "" &&
+			ds.GeneratedAt != nil && strings.TrimSpace(*ds.GeneratedAt) != "" &&
+			hasDraftQuestionTrustMetadata(ds) {
+			filtered := make([]DraftStandardQuestion, 0, len(ds.Questions))
+			for _, dq := range ds.Questions {
+				if isDraftQuestionTeacherConfirmed(dq) {
+					filtered = append(filtered, dq)
+				}
+			}
+			if len(filtered) == 0 {
+				return nil
+			}
+			cp := *ds
+			cp.Questions = filtered
+			return &cp
+		}
 	}
 	return ds
 }

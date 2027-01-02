@@ -11,6 +11,8 @@ import (
 var (
 	reSpaces             = regexp.MustCompile(`\s+`)
 	reDoubleParen        = regexp.MustCompile(`\(\((\d+)\)\)`)
+	reWrapCircledBracket = regexp.MustCompile(`\(\[(\d+)\]\)`)
+	reDoubleBracket      = regexp.MustCompile(`\[\[(\d+)\]\]`)
 	reMultiDot           = regexp.MustCompile(`\.{2,}`)
 	dotReplacer          = strings.NewReplacer("、", ".", "。", ".", "．", ".")
 	rePlaceholderQNo     = regexp.MustCompile(`(?i)^(?:未识别|未知|不明|无法识别|无题号|未标|待定|待确认|none|null|unknown|n/?a|\?+|？+)(?:题号?|题)?$`)
@@ -66,6 +68,50 @@ func DisplayBareNo(raw string) string {
 func CanonicalSlotNo(raw string) string {
 	clean := strings.ReplaceAll(raw, "\x00", "")
 	s := strings.ToLower(DisplayBareNo(clean))
+	s = dotReplacer.Replace(s)
+	s = reMultiDot.ReplaceAllString(s, ".")
+	s = strings.Trim(s, ".")
+	if strings.HasPrefix(s, "第") && strings.HasSuffix(s, "题") {
+		inner := strings.TrimSuffix(strings.TrimPrefix(s, "第"), "题")
+		s = strings.Trim(inner, ".")
+	} else {
+		s = strings.TrimPrefix(s, "第")
+		s = strings.TrimSuffix(s, "题")
+		s = strings.Trim(s, ".")
+	}
+	return s
+}
+
+// PartSubKey normalizes a composite sub-question label while preserving the circled-numeral
+// sub-tier (①..⑳ -> [1]..[20]) distinct from parenthesized numerals ((1)..(20) / ⑴..⒇ -> (1)..(20)).
+// This prevents "(1)" and "①" (or "18(1)(1)" and "18(1)①") under the same parent from colliding
+// while keeping DisplayBareNo and CanonicalSlotNo backward-compatible for external callers.
+func PartSubKey(raw string) string {
+	clean := strings.ReplaceAll(raw, "\x00", "")
+	var b strings.Builder
+	for _, ch := range clean {
+		switch {
+		case ch >= 0x2460 && ch <= 0x2473:
+			b.WriteByte('[')
+			b.WriteString(strconv.Itoa(int(ch - 0x2460 + 1)))
+			b.WriteByte(']')
+		case ch >= 0x2474 && ch <= 0x2487:
+			b.WriteByte('(')
+			b.WriteString(strconv.Itoa(int(ch - 0x2474 + 1)))
+			b.WriteByte(')')
+		case ch >= 0x2488 && ch <= 0x249b:
+			b.WriteByte('.')
+			b.WriteString(strconv.Itoa(int(ch - 0x2488 + 1)))
+		default:
+			b.WriteRune(ch)
+		}
+	}
+	s := norm.NFKC.String(b.String())
+	s = reSpaces.ReplaceAllString(s, "")
+	s = reDoubleParen.ReplaceAllString(s, "($1)")
+	s = reWrapCircledBracket.ReplaceAllString(s, "[$1]")
+	s = reDoubleBracket.ReplaceAllString(s, "[$1]")
+	s = strings.ToLower(s)
 	s = dotReplacer.Replace(s)
 	s = reMultiDot.ReplaceAllString(s, ".")
 	s = strings.Trim(s, ".")

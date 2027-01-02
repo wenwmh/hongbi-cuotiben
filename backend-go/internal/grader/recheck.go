@@ -114,6 +114,8 @@ type RecheckQuestionInput struct {
 
 type rawRecheckOutput struct {
 	CamelParts        []rawAIPartResult `json:"partResults,omitempty"`
+	SlotID            string            `json:"slot_id,omitempty"`
+	SlotIDAlt         string            `json:"slotId,omitempty"`
 	Reading           string            `json:"reading"`
 	Reason            string            `json:"review_reason_code"`
 	Alternatives      []ReadingOption   `json:"alternatives"`
@@ -132,6 +134,7 @@ type rawRecheckOutput struct {
 var recheckOutputJSONSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
+		"slot_id":            map[string]any{"type": "string"},
 		"reading":            map[string]any{"type": "string"},
 		"review_reason_code": map[string]any{"type": "string", "enum": []string{"", "reading_diff", "step_score", "composite_part", "stroke_annotation", "missing_page"}},
 		"alternatives":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
@@ -240,33 +243,12 @@ func validateRecheckOutput(raw any, questionNo string, expectedMax float64, rubr
 	if len(out.StepScores) > 0 && out.Score != nil && sumCents != ToScoreCents(*out.Score) {
 		return nil, wrapRecheckValidationErr("复核步骤分合计(%g)与复核总分(%g)不一致", float64(sumCents)/100.0, *out.Score)
 	}
-	if witness != nil {
-		if out.Verdict == "correct" {
-			if witness.IsQuestionPropositionFalsified(questionNo) {
-				return nil, wrapRecheckValidationErr("第 %s 题存在已被 verify_geometry_numeric 数值反例证伪的几何命题，请重新核实或改判", questionNo)
-			}
-			if _, detail, hit := witness.FindFalsifiedForQuestion(questionNo, out.Reading, CanonValueEqual); hit {
-				return nil, wrapRecheckValidationErr("复核认定的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", out.Reading, detail)
-			}
-		}
-		for _, pr := range out.PartResults {
-			if pr.Verdict == "correct" {
-				pAns := firstNonEmpty(pr.StudentAnswerLatex, pr.StudentAnswerAlt)
-				pNo := firstNonEmpty(pr.PartNo, pr.PartNoAlt)
-				partWitnessNo := formatPartWitnessNo(questionNo, pNo)
-				if witness.IsQuestionPropositionFalsified(questionNo) || (partWitnessNo != "" && witness.IsQuestionPropositionFalsified(partWitnessNo)) {
-					return nil, wrapRecheckValidationErr("复核认定的小问 %s 存在已被 verify_geometry_numeric 数值反例证伪的几何命题，请重新核实或改判", pNo)
-				}
-				if _, detail, hit := witness.FindFalsifiedForQuestion(questionNo, pAns, CanonValueEqual); hit {
-					return nil, wrapRecheckValidationErr("复核认定的小问 %s 答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", pNo, pAns, detail)
-				}
-				if partWitnessNo != "" {
-					if _, detail, hit := witness.FindFalsifiedForQuestion(partWitnessNo, pAns, CanonValueEqual); hit {
-						return nil, wrapRecheckValidationErr("复核认定的小问 %s 答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", pNo, pAns, detail)
-					}
-				}
-			}
-		}
+	slotID := firstNonEmpty(strings.TrimSpace(StripNul(out.SlotID)), strings.TrimSpace(StripNul(out.SlotIDAlt)))
+	if slotID == "" && std != nil {
+		slotID = strings.TrimSpace(std.PaperItemID)
+	}
+	if err := validateRecheckWitnessFalsification(&out, slotID, questionNo, witness); err != nil {
+		return nil, err
 	}
 	return &out, nil
 }

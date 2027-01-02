@@ -6,25 +6,38 @@ import (
 	"strings"
 )
 
+// ConsensusGroupSummary stores structured peer-group consensus metadata inside review_evidence
+// so the review workbench can offer one-click batch arbitration for identical classmate answers.
+type ConsensusGroupSummary struct {
+	ConsensusGroupKey string `json:"consensusGroupKey"`
+	CanonicalAnswer   string `json:"canonicalAnswer"`
+	PeerCount         int    `json:"peerCount"`
+	PartNo            string `json:"partNo,omitempty"`
+}
+
 // Stored outside the strict legacy recheck JSON. Preserve the original execution
 // when a teacher replaces the active grade or resolves a disagreement.
 type ReviewEvidence struct {
-	HasIssues          bool               `json:"-"`
-	Primary            string             `json:"primary"`
-	Reading            string             `json:"reading"`
-	Reason             string             `json:"reason"`
-	IntentSummary      string             `json:"intentSummary,omitempty"`
-	QuestionToTeacher  string             `json:"questionToTeacher,omitempty"`
-	Alternatives       []ReadingOption    `json:"alternatives,omitempty"`
-	Rubric             []RubricItem       `json:"rubric,omitempty"`
-	Parts              []StandardPartItem `json:"parts,omitempty"`
-	FocusPartNos       []string           `json:"focusPartNos,omitempty"`
-	BinaryObjective    bool               `json:"binaryObjective,omitempty"`
-	QuestionKind       string             `json:"questionKind,omitempty"`
-	Execution          json.RawMessage    `json:"execution,omitempty"`
-	DecisionSource     string             `json:"decisionSource,omitempty"`
-	HardGateReason     string             `json:"hardGateReason,omitempty"`
-	PrimaryNeedsReview bool               `json:"primaryNeedsReview,omitempty"`
+	HasIssues          bool                    `json:"-"`
+	Primary            string                  `json:"primary"`
+	Reading            string                  `json:"reading"`
+	Reason             string                  `json:"reason"`
+	IntentSummary      string                  `json:"intentSummary,omitempty"`
+	QuestionToTeacher  string                  `json:"questionToTeacher,omitempty"`
+	Alternatives       []ReadingOption         `json:"alternatives,omitempty"`
+	Rubric             []RubricItem            `json:"rubric,omitempty"`
+	Parts              []StandardPartItem      `json:"parts,omitempty"`
+	FocusPartNos       []string                `json:"focusPartNos,omitempty"`
+	BinaryObjective    bool                    `json:"binaryObjective,omitempty"`
+	QuestionKind       string                  `json:"questionKind,omitempty"`
+	Execution          json.RawMessage         `json:"execution,omitempty"`
+	DecisionSource     string                  `json:"decisionSource,omitempty"`
+	HardGateReason     string                  `json:"hardGateReason,omitempty"`
+	PrimaryNeedsReview bool                    `json:"primaryNeedsReview,omitempty"`
+	ConsensusGroupKey  string                  `json:"consensusGroupKey,omitempty"`
+	CanonicalAnswer    string                  `json:"canonicalAnswer,omitempty"`
+	PeerCount          int                     `json:"peerCount,omitempty"`
+	ConsensusGroups    []ConsensusGroupSummary `json:"consensusGroups,omitempty"`
 }
 
 func isBinaryObjectiveQuestion(std *StandardItem, selectedOption *string, hasPartsOrSteps bool) bool {

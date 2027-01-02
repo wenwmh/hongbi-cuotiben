@@ -83,7 +83,11 @@ func applyDraftStandardToFormalItem(item *StandardItem, dq DraftStandardQuestion
 	if hasDraftRubric {
 		item.Rubric = dq.Rubric
 	}
-	item.AnswerSource = "ai_generated"
+	if isDraftQuestionTeacherConfirmed(dq) {
+		item.AnswerSource = "teacher"
+	} else {
+		item.AnswerSource = "ai_generated"
+	}
 	if analysisHasConflictTag(dq.AnalysisLatex, nil) {
 		item.HasConflict = true
 	}
@@ -141,10 +145,22 @@ func buildDraftOnlyStandards(ds *DraftStandard) []StandardItem {
 	}
 	out := make([]StandardItem, 0, len(ds.Questions))
 	for _, dq := range ds.Questions {
+		ansSrc := "ai_generated"
+		if isDraftQuestionTeacherConfirmed(dq) {
+			ansSrc = "teacher"
+		} else if src := strings.TrimSpace(dq.AnswerSource); src != "" && !strings.EqualFold(src, "teacher") {
+			ansSrc = src
+		}
 		out = append(out, StandardItem{
-			No: dq.No, Kind: dq.Kind, MaxScore: dq.MaxScore, StemLatex: dq.StemLatex,
-			AnswerLatex: dq.AnswerLatex, AnalysisLatex: dq.AnalysisLatex, Rubric: dq.Rubric,
-			AnswerSource:       "ai_generated",
+			PaperItemID:        strings.TrimSpace(dq.SlotID),
+			No:                 dq.No,
+			Kind:               dq.Kind,
+			MaxScore:           dq.MaxScore,
+			StemLatex:          dq.StemLatex,
+			AnswerLatex:        dq.AnswerLatex,
+			AnalysisLatex:      dq.AnalysisLatex,
+			Rubric:             dq.Rubric,
+			AnswerSource:       ansSrc,
 			HasConflict:        analysisHasConflictTag(dq.AnalysisLatex, nil),
 			UnverifiedGeometry: analysisHasUnverifiedGeoTag(dq.AnalysisLatex, nil),
 		})

@@ -21,6 +21,7 @@ func TestAutoDraftCandidateKeepsSlotWhenStemArrives(t *testing.T) {
 	stem := "求函数的零点"
 	var slot string
 	short, placeholder := "略", draftPlaceholder("1")
+	// Student WrongExcerptLatex must NEVER upgrade an incomplete draft pool question or pollute stem_latex.
 	for _, excerpt := range []*string{nil, &short, &placeholder, &stem} {
 		batch, err := q.GetBatchByID(ctx, id)
 		if err != nil {
@@ -32,14 +33,31 @@ func TestAutoDraftCandidateKeepsSlotWhenStemArrives(t *testing.T) {
 		}
 		item := rows["1"]
 		got, err := q.GetQuestionByID(ctx, item.QuestionID)
-		wantStatus, wantStem := "incomplete", placeholder
-		if excerpt == &stem {
-			wantStatus, wantStem = "candidate", stem
-		}
-		if err != nil || got.PoolStatus != wantStatus || (slot != "" && slot != item.ID) || got.StemLatex != wantStem {
-			t.Fatalf("draft candidate: %v, slot=%s status=%s stem=%s", err, item.ID, got.PoolStatus, got.StemLatex)
+		if err != nil || got.PoolStatus != "incomplete" || (slot != "" && slot != item.ID) || got.StemLatex != placeholder {
+			t.Fatalf("wrong excerpt must not upgrade draft pool stem: %v, slot=%s status=%s stem=%s", err, item.ID, got.PoolStatus, got.StemLatex)
 		}
 		slot = item.ID
+	}
+	// Once DraftStandard provides a real non-placeholder stem (dq.StemLatex), upgrade in place keeping the same slot!
+	draftJSON := mustMarshalNoEscape(DraftStandard{
+		Status: "ready", UpdatedAt: "2027-01-02T00:00:00.000Z",
+		Questions: []DraftStandardQuestion{{No: "1", Kind: "written", MaxScore: 5, StemLatex: stem, AnswerLatex: "x=1"}},
+	})
+	if err := q.UpdateBatchDraftStandard(ctx, sqlcgen.UpdateBatchDraftStandardParams{ID: id, DraftStandard: draftJSON}); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := q.GetBatchByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ensureAutoDraftPaperTx(ctx, q, batch, nil, []GradedQuestion{{QuestionNo: "1"}}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := rows["1"]
+	got, err := q.GetQuestionByID(ctx, item.QuestionID)
+	if err != nil || got.PoolStatus != "candidate" || item.ID != slot || got.StemLatex != stem {
+		t.Fatalf("expected DraftStandard stem to upgrade existing slot: err=%v slot=%s wantSlot=%s status=%s stem=%s", err, item.ID, slot, got.PoolStatus, got.StemLatex)
 	}
 }
 

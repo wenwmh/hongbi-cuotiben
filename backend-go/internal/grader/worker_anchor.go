@@ -235,15 +235,22 @@ func ExecuteSolveAnchor(
 	}
 	stopHeartbeat()
 
-	written, err := finalizeSolveAnchorReady(ctx, deps.Pool, batch.ID, sub.ID, token, solvedQs)
+	written, finalStatus, err := finalizeSolveAnchorReady(ctx, deps.Pool, batch.ID, sub.ID, token, solvedQs)
 	if err != nil {
 		return "", err
 	}
 	if written {
+		progress := fmt.Sprintf("已完成 %d 题共享定锚", len(solvedQs))
+		if finalStatus == "needs_confirmation" {
+			progress = fmt.Sprintf("已完成 %d 题共享定锚，存在风险项待教师确认", len(solvedQs))
+		}
 		_ = PublishBatchEvent(ctx, deps.Pool, BatchEventPayload{
-			Type: "batch_draft", BatchID: batch.ID, Status: "ready",
-			ProgressText: fmt.Sprintf("已完成 %d 题共享定锚", len(solvedQs)),
+			Type: "batch_draft", BatchID: batch.ID, Status: finalStatus,
+			ProgressText: progress,
 		})
+		if finalStatus == "needs_confirmation" {
+			return "needs_confirmation", nil
+		}
 		return "written", nil
 	}
 	return "superseded", nil

@@ -68,12 +68,16 @@ func TestMultiModuleReconcile_CompositeFoldAndExpand(t *testing.T) {
 
 // @regression HB-REG-CARBON-WAVE2-20270101
 func TestMultiModuleReconcile_SkipsBareFoldOnDuplicateNoAndHandlesUnslotted(t *testing.T) {
-	// 1. When "1" is duplicated (choice 1 & composite 1), bare flat "1(1)" MUST NOT ambiguously fold into "1".
+	// 1. When "1" has TWO composite parents (slot-b1 & slot-c1 without page/slot_id disambiguation),
+	//    bare flat "1(1)" MUST NOT ambiguously fold into either composite "1".
 	dupStds := []StandardItem{
-		{PaperItemID: "slot-a1", No: "1", Kind: "choice", MaxScore: 3},
 		{
 			PaperItemID: "slot-b1", No: "1", Kind: "written", MaxScore: 8,
 			Parts: []StandardPartItem{{ID: "p1", PartNo: "(1)", MaxScore: 4}, {ID: "p2", PartNo: "(2)", MaxScore: 4}},
+		},
+		{
+			PaperItemID: "slot-c1", No: "1", Kind: "written", MaxScore: 8,
+			Parts: []StandardPartItem{{ID: "q1", PartNo: "(1)", MaxScore: 4}, {ID: "q2", PartNo: "(2)", MaxScore: 4}},
 		},
 		{
 			PaperItemID: "slot-w18", No: "18", Kind: "written", MaxScore: 10,
@@ -81,18 +85,17 @@ func TestMultiModuleReconcile_SkipsBareFoldOnDuplicateNoAndHandlesUnslotted(t *t
 		},
 	}
 	merged := map[string]GradedQuestion{
-		"slot:slot-a1": {PaperItemID: "slot-a1", QuestionNo: "1", Page: 1, Verdict: "correct", Score: f64p(3), MaxScore: 3, Status: "ok"},
-		"1(1)":         {QuestionNo: "1(1)", Page: 1, Verdict: "correct", Score: f64p(4), MaxScore: 4, Status: "ok"},
-		"18(1)":        {QuestionNo: "18(1)", Page: 2, Verdict: "correct", Score: f64p(4), MaxScore: 4, Status: "ok"},
-		"18(2)":        {QuestionNo: "18(2)", Page: 2, Verdict: "correct", Score: f64p(6), MaxScore: 6, Status: "ok"},
+		"1(1)":  {QuestionNo: "1(1)", Page: 1, Verdict: "correct", Score: f64p(4), MaxScore: 4, Status: "ok"},
+		"18(1)": {QuestionNo: "18(1)", Page: 2, Verdict: "correct", Score: f64p(4), MaxScore: 4, Status: "ok"},
+		"18(2)": {QuestionNo: "18(2)", Page: 2, Verdict: "correct", Score: f64p(6), MaxScore: 6, Status: "ok"},
 	}
 	rows, anomalies := ReconcileGradesWithAudit(merged, dupStds, true)
 	if len(rows) != 3 {
 		t.Fatalf("expected 3 slots, got %d", len(rows))
 	}
-	// slot-b1 was NOT folded from ambiguous "1(1)" -> remains needs_review, and "1(1)" is audited as unknown_question_no.
-	if rows[1].Status != "needs_review" || rows[1].Score != nil {
-		t.Fatalf("ambiguous duplicate Q1 must not bare-fold 1(1): %+v", rows[1])
+	// Neither composite "1" folded from ambiguous bare "1(1)" -> both remain needs_review, and "1(1)" is audited.
+	if rows[0].Status != "needs_review" || rows[0].Score != nil || rows[1].Status != "needs_review" || rows[1].Score != nil {
+		t.Fatalf("ambiguous duplicate composite Q1 must not bare-fold 1(1): %+v", rows[:2])
 	}
 	if len(anomalies) != 1 || anomalies[0].Kind != "unknown_question_no" || anomalies[0].QuestionNo != "1(1)" {
 		t.Fatalf("expected only 1(1) audited as unknown_question_no, got %+v", anomalies)

@@ -126,10 +126,19 @@ func isSolvedAnswerWitnessVerified(
 	isSingleBaseInWin bool,
 	knownModNums []int,
 ) bool {
+	return isSolvedAnswerWitnessVerifiedForSlot(winWitness, "", rawNo, witnessNo, answerLatex, isSingleBaseInWin, knownModNums)
+}
+
+func isSolvedAnswerWitnessVerifiedForSlot(
+	winWitness *agent.MathWitnessSession,
+	slotID, rawNo, witnessNo, answerLatex string,
+	isSingleBaseInWin bool,
+	knownModNums []int,
+) bool {
 	if winWitness == nil {
 		return false
 	}
-	if winWitness.IsAnswerVerifiedForQuestion(witnessNo, answerLatex, CanonValueEqual) {
+	if winWitness.IsAnswerVerifiedForSlotOrQuestion(slotID, witnessNo, answerLatex, CanonValueEqual) {
 		return true
 	}
 	if !isSingleBaseInWin {
@@ -149,25 +158,40 @@ func isSolvedAnswerWitnessVerified(
 	var receiptKeys []string
 	for _, k := range candidates {
 		ck := fmt.Sprintf("M%d-%s", k, normNo)
-		if winWitness.IsQuestionPropositionFalsified(ck) {
+		if winWitness.IsSlotOrQuestionPropositionFalsified(slotID, ck) {
 			return false
 		}
-		if _, _, hit := winWitness.FindFalsifiedForQuestion(ck, answerLatex, CanonValueEqual); hit {
+		if _, _, hit := winWitness.FindFalsifiedForSlotOrQuestion(slotID, ck, answerLatex, CanonValueEqual); hit {
 			return false
 		}
-		if winWitness.HasValidReceiptForQuestion(ck) {
+		if winWitness.HasValidReceiptForSlotOrQuestion(slotID, ck) {
 			receiptKeys = append(receiptKeys, ck)
 		}
 	}
 	if len(receiptKeys) != 1 {
 		return false
 	}
-	return winWitness.IsAnswerVerifiedForQuestion(receiptKeys[0], answerLatex, CanonValueEqual)
+	return winWitness.IsAnswerVerifiedForSlotOrQuestion(slotID, receiptKeys[0], answerLatex, CanonValueEqual)
+}
+
+func findStepChainFalsified(witness *agent.MathWitnessSession, slotID, witnessNo string, steps []string) (string, string, bool) {
+	for _, st := range steps {
+		trimmed := strings.TrimSpace(StripNul(st))
+		if trimmed == "" {
+			continue
+		}
+		if cand, detail, hit := witness.FindFalsifiedForSlotOrQuestion(slotID, witnessNo, trimmed, CanonValueEqual); hit && strings.Contains(detail, "verify_step_chain") {
+			return cand, detail, true
+		}
+	}
+	return "", "", false
 }
 
 func validateGradeRowWitnessFalsification(
 	r *rawGradeRow,
 	witness *agent.MathWitnessSession,
+	slotID string,
+	slotBound bool,
 	witnessNo string,
 	isSingleBaseInWin bool,
 	knownModNums []int,
@@ -176,14 +200,22 @@ func validateGradeRowWitnessFalsification(
 	if witness == nil || r.NeedsReview {
 		return nil
 	}
-	witnessKeys := collectWindowFalsificationKeys(r.QuestionNo, witnessNo, isSingleBaseInWin, knownModNums, stdCands)
+	var witnessKeys []string
+	if slotBound && slotID != "" {
+		witnessKeys = []string{witnessNo}
+	} else {
+		witnessKeys = collectWindowFalsificationKeys(r.QuestionNo, witnessNo, isSingleBaseInWin, knownModNums, stdCands)
+	}
 	if r.Verdict == "correct" {
 		for _, wk := range witnessKeys {
-			if witness.IsQuestionPropositionFalsified(wk) {
-				return fmt.Errorf("第 %s 题存在已被 verify_geometry_numeric 数值反例证伪的几何命题，禁止在 needs_review=false 下直接判为 correct", r.QuestionNo)
+			if witness.IsSlotOrQuestionPropositionFalsified(slotID, wk) {
+				return fmt.Errorf("第 %s 题存在已被沙箱证伪的几何命题，禁止在 needs_review=false 下直接判为 correct", r.QuestionNo)
 			}
-			if _, detail, hit := witness.FindFalsifiedForQuestion(wk, r.StudentAnswerLatex, CanonValueEqual); hit {
-				return fmt.Errorf("第 %s 题学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下直接判为 correct", r.QuestionNo, r.StudentAnswerLatex, detail)
+			if _, detail, hit := witness.FindFalsifiedForSlotOrQuestion(slotID, wk, r.StudentAnswerLatex, CanonValueEqual); hit {
+				return fmt.Errorf("第 %s 题学生答案「%s」已被沙箱反例证伪（%s），禁止在 needs_review=false 下直接判为 correct", r.QuestionNo, r.StudentAnswerLatex, detail)
+			}
+			if _, detail, hit := findStepChainFalsified(witness, slotID, wk, r.StudentSteps); hit {
+				return fmt.Errorf("第 %s 题学生推导步骤已被沙箱反例证伪（%s），禁止在 needs_review=false 下直接判为 correct", r.QuestionNo, detail)
 			}
 		}
 	}
@@ -193,18 +225,82 @@ func validateGradeRowWitnessFalsification(
 		}
 		pAns := firstNonEmpty(pr.StudentAnswerLatex, pr.StudentAnswerAlt)
 		pNo := firstNonEmpty(pr.PartNo, pr.PartNoAlt)
+		pSlot := strings.TrimSpace(StripNul(firstNonEmpty(pr.PartID, pr.PartIDAlt)))
+		pSteps := pr.StudentSteps
+		if len(pSteps) == 0 {
+			pSteps = pr.StudentStepsAlt
+		}
 		for _, wk := range witnessKeys {
 			partWitnessNo := formatPartWitnessNo(wk, pNo)
-			if witness.IsQuestionPropositionFalsified(wk) || (partWitnessNo != "" && witness.IsQuestionPropositionFalsified(partWitnessNo)) {
-				return fmt.Errorf("第 %s 题小问 %s 存在已被 verify_geometry_numeric 数值反例证伪的几何命题，禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo)
+			if err := checkPartWitnessFalsification(witness, r.QuestionNo, pNo, slotID, pSlot, wk, partWitnessNo, pAns, pSteps); err != nil {
+				return err
 			}
-			if _, detail, hit := witness.FindFalsifiedForQuestion(wk, pAns, CanonValueEqual); hit {
-				return fmt.Errorf("第 %s 题小问 %s 学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo, pAns, detail)
+		}
+	}
+	return nil
+}
+
+func checkPartWitnessFalsification(
+	witness *agent.MathWitnessSession,
+	qNo, pNo, parentSlotID, partSlotID, wk, partWitnessNo, pAns string,
+	pSteps []string,
+) error {
+	pairs := [][2]string{{parentSlotID, wk}}
+	if partWitnessNo != "" {
+		pairs = append(pairs, [2]string{parentSlotID, partWitnessNo})
+	}
+	if partSlotID != "" {
+		pairs = append(pairs, [2]string{partSlotID, firstNonEmpty(partWitnessNo, wk)})
+	}
+	for _, pair := range pairs {
+		sid, key := pair[0], pair[1]
+		if witness.IsSlotOrQuestionPropositionFalsified(sid, key) {
+			return fmt.Errorf("第 %s 题小问 %s 存在已被沙箱证伪的几何命题，禁止在 needs_review=false 下将该小问判为 correct", qNo, pNo)
+		}
+		if _, detail, hit := witness.FindFalsifiedForSlotOrQuestion(sid, key, pAns, CanonValueEqual); hit {
+			return fmt.Errorf("第 %s 题小问 %s 学生答案「%s」已被沙箱反例证伪（%s），禁止在 needs_review=false 下将该小问判为 correct", qNo, pNo, pAns, detail)
+		}
+		if _, detail, hit := findStepChainFalsified(witness, sid, key, pSteps); hit {
+			return fmt.Errorf("第 %s 题小问 %s 推导步骤已被沙箱反例证伪（%s），禁止在 needs_review=false 下将该小问判为 correct", qNo, pNo, detail)
+		}
+	}
+	return nil
+}
+
+func validateRecheckWitnessFalsification(out *rawRecheckOutput, slotID, questionNo string, witness *agent.MathWitnessSession) error {
+	if witness == nil {
+		return nil
+	}
+	if out.Verdict == "correct" {
+		if witness.IsSlotOrQuestionPropositionFalsified(slotID, questionNo) {
+			return wrapRecheckValidationErr("第 %s 题存在已被沙箱证伪的几何命题，请重新核实或改判", questionNo)
+		}
+		if _, detail, hit := witness.FindFalsifiedForSlotOrQuestion(slotID, questionNo, out.Reading, CanonValueEqual); hit {
+			return wrapRecheckValidationErr("复核认定的答案「%s」已被沙箱反例证伪（%s），请重新核实或改判", out.Reading, detail)
+		}
+	}
+	for _, pr := range out.PartResults {
+		if pr.Verdict != "correct" {
+			continue
+		}
+		pAns := firstNonEmpty(pr.StudentAnswerLatex, pr.StudentAnswerAlt)
+		pNo := firstNonEmpty(pr.PartNo, pr.PartNoAlt)
+		pSlot := strings.TrimSpace(StripNul(firstNonEmpty(pr.PartID, pr.PartIDAlt)))
+		partWitnessNo := formatPartWitnessNo(questionNo, pNo)
+		pairs := [][2]string{{slotID, questionNo}}
+		if partWitnessNo != "" {
+			pairs = append(pairs, [2]string{slotID, partWitnessNo})
+		}
+		if pSlot != "" {
+			pairs = append(pairs, [2]string{pSlot, firstNonEmpty(partWitnessNo, questionNo)})
+		}
+		for _, pair := range pairs {
+			sid, key := pair[0], pair[1]
+			if witness.IsSlotOrQuestionPropositionFalsified(sid, key) {
+				return wrapRecheckValidationErr("复核认定的小问 %s 存在已被沙箱证伪的几何命题，请重新核实或改判", pNo)
 			}
-			if partWitnessNo != "" {
-				if _, detail, hit := witness.FindFalsifiedForQuestion(partWitnessNo, pAns, CanonValueEqual); hit {
-					return fmt.Errorf("第 %s 题小问 %s 学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo, pAns, detail)
-				}
+			if _, detail, hit := witness.FindFalsifiedForSlotOrQuestion(sid, key, pAns, CanonValueEqual); hit {
+				return wrapRecheckValidationErr("复核认定的小问 %s 答案「%s」已被沙箱反例证伪（%s），请重新核实或改判", pNo, pAns, detail)
 			}
 		}
 	}

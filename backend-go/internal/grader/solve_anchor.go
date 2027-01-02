@@ -167,12 +167,12 @@ func validateSolvedWindow(raw any, witness *agent.MathWitnessSession) (*rawSolve
 		}
 		if witness != nil {
 			for _, wk := range collectWindowFalsificationKeys(q.No, witnessNo, isSingleBase, knownMods, nil) {
-				if witness.IsQuestionPropositionFalsified(wk) {
-					return nil, fmt.Errorf("第 %s 题存在已被 verify_geometry_numeric 数值反例证伪的几何命题，请修正几何推导并经沙箱实测通过后再提交", wk)
+				if witness.IsSlotOrQuestionPropositionFalsified("", wk) {
+					return nil, fmt.Errorf("第 %s 题存在已被沙箱证伪的几何命题，请修正几何推导并经沙箱实测通过后再提交", wk)
 				}
 				if strings.TrimSpace(q.AnswerLatex) != "" {
-					if _, detail, hit := witness.FindFalsifiedForQuestion(wk, q.AnswerLatex, CanonValueEqual); hit {
-						return nil, fmt.Errorf("第 %s 题提交的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请修正几何推导并经沙箱实测通过后再提交", wk, q.AnswerLatex, detail)
+					if _, detail, hit := witness.FindFalsifiedForSlotOrQuestion("", wk, q.AnswerLatex, CanonValueEqual); hit {
+						return nil, fmt.Errorf("第 %s 题提交的答案「%s」已被沙箱反例证伪（%s），请修正推导并经沙箱实测通过后再提交", wk, q.AnswerLatex, detail)
 					}
 				}
 			}
@@ -364,7 +364,7 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 	geomToolEnabled := hasGeometryWitnessTool(input.Tools)
 	sortedCands := collector.candidatesSorted()
 	questions := make([]DraftStandardQuestion, 0, len(sortedCands))
-	for _, c := range sortedCands {
+	for idx, c := range sortedCands {
 		finalMax := 0.0
 		if c.MaxScore != nil {
 			finalMax = *c.MaxScore
@@ -383,8 +383,9 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 			analysis = joinNonEmptyLines(analysis, UnverifiedGeometryAnchorTag)
 		}
 		questions = append(questions, DraftStandardQuestion{
-			No: c.No, Kind: c.Kind, MaxScore: finalMax,
+			SlotID: buildDraftSlotID(idx, c.No), No: c.No, Kind: c.Kind, MaxScore: finalMax,
 			StemLatex: c.StemLatex, AnswerLatex: c.AnswerLatex, AnalysisLatex: analysis,
+			AnswerSource: c.AnswerSource, TeacherConfirmed: false,
 			Rubric: finalRubric,
 		})
 	}

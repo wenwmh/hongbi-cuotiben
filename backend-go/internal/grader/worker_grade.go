@@ -70,7 +70,12 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		if leaseDur <= 0 {
 			leaseDur = SolveLeaseDuration
 		}
-		if IsSolveLeaseActive(ParseDraftStandard(initBatch.DraftStandard), time.Now().UTC(), leaseDur) {
+		initDS := ParseDraftStandard(initBatch.DraftStandard)
+		if initDS != nil && initDS.Status == "needs_confirmation" {
+			_, _ = w.updateSubmissionState(ctx, claimed.ID, procToken, "grading", "批次定锚待教师确认，请核对草稿标准后继续批改", nil, curPageCount, curPageSetID)
+			return errSnoozeForAnchor
+		}
+		if IsSolveLeaseActive(initDS, time.Now().UTC(), leaseDur) {
 			_, _ = w.updateSubmissionState(ctx, claimed.ID, procToken, "grading", "正在等待同批首卷完成独立定锚", nil, curPageCount, curPageSetID)
 			return errSnoozeForAnchor
 		}
@@ -85,13 +90,13 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 	failAndCleanup := func(runErr error) error {
 		cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if len(usage) > 0 && !errors.Is(runErr, errSnoozeForAnchor) {
+		if len(usage) > 0 && !errors.Is(runErr, errSnoozeForAnchor) && !errors.Is(runErr, ErrDraftNeedsConfirmation) {
 			_ = usage.persist(cCtx, deps.Pool, initBatch.OwnerID)
 		}
 		for _, k := range append(writtenCropped, writtenSlices...) {
 			_ = deps.Store.Delete(cCtx, k)
 		}
-		if errors.Is(runErr, errSnoozeForAnchor) {
+		if errors.Is(runErr, errSnoozeForAnchor) || errors.Is(runErr, ErrDraftNeedsConfirmation) {
 			return runErr
 		}
 		// Transient infrastructure/lock/context/upstream-stream errors leave submission for River retry & ErrorHandler terminal fallback.
@@ -203,6 +208,7 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 	})
 
 	var answerSheetNotice *string
+	detectedStudentName := ""
 	merged, err := GradeWindows(ctx, GradingInput{
 		Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg,
 		PromptCacheKey: "hb:grade:" + batch.ID, Pages: pages, References: refImages,
@@ -215,6 +221,11 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 			if answerSheetNotice == nil && notice != "" {
 				n := notice
 				answerSheetNotice = &n
+			}
+		},
+		OnDetectedStudentName: func(name string) {
+			if detectedStudentName == "" {
+				detectedStudentName = name
 			}
 		},
 		OnProgress: func(text string) {
@@ -296,6 +307,7 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		recheckAuditByNorm: recheckAuditByNorm,
 		croppedByNorm:      croppedByNorm, sliceKeyByNorm: sliceKeyByNorm,
 		docPageIDByPage: docPageIDByPage, answerSheetNotice: answerSheetNotice,
+		detectedStudentName: detectedStudentName,
 	})
 	if err != nil {
 		return failAndCleanup(err)

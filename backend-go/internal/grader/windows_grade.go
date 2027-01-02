@@ -28,15 +28,17 @@ func GradeWindow(
 			effRefs = nil
 		}
 	}
+	hasPage1 := only == "" && windowHasPage(pages, 1)
 	prompt := ComposeGradingPrompt(GradingPromptInput{
-		TemplateBody:        input.PromptBody,
-		Instructions:        input.Instructions,
-		Standards:           scoped,
-		CalibrationExamples: input.CalibrationExamples,
-		ReferenceText:       input.ReferenceText,
-		Only:                only,
-		Scanning:            scanning,
-		ExpectedMaxScore:    expectedMaxScore,
+		TemplateBody:                input.PromptBody,
+		Instructions:                input.Instructions,
+		Standards:                   scoped,
+		CalibrationExamples:         input.CalibrationExamples,
+		ReferenceText:               input.ReferenceText,
+		Only:                        only,
+		Scanning:                    scanning,
+		ExpectedMaxScore:            expectedMaxScore,
+		IncludeFirstPageStudentName: hasPage1,
 	})
 	allowedPages := make([]int, len(pages))
 	allowedSet := make(map[int]bool, len(pages))
@@ -65,7 +67,7 @@ func GradeWindow(
 		SystemPrompt:   prompt,
 		Pages:          pages,
 		References:     effRefs,
-		OutputSchema:   gradesOutputJSONSchema,
+		OutputSchema:   gradesOutputSchemaForWindow(hasPage1),
 		Tools:          input.Tools,
 		ExecuteTool:    input.ExecuteTool,
 		ImageDetail:    agent.ImageDetailHigh,
@@ -106,6 +108,11 @@ func GradeWindow(
 		}
 	}
 	hasStandards := len(scoped) > 0
+	if hasPage1 && input.OnDetectedStudentName != nil {
+		if rawName := strings.TrimSpace(StripNul(payload.DetectedStudentName)); rawName != "" {
+			input.OnDetectedStudentName(rawName)
+		}
+	}
 	if payload.AnswerSheetWithoutStems && !hasStandards && input.OnAnswerSheetDetected != nil {
 		notice := strings.TrimSpace(StripNul(payload.AnswerSheetNotice))
 		if notice == "" {
@@ -215,7 +222,15 @@ func buildGradedRowsFromPayload(
 		}
 		normPages = sortIntsUniq(normPages)
 
-		std, _ := matchWindowRowStandard(r.QuestionNo, seenNo[nk], standards)
+		rawSlotID := firstNonEmpty(strings.TrimSpace(StripNul(r.SlotID)), strings.TrimSpace(StripNul(r.SlotIDAlt)))
+		var std *StandardItem
+		boundSlotID := ""
+		if hit := matchStandardByExactSlotID(rawSlotID, standards); hit != nil {
+			std = hit
+			boundSlotID = hit.PaperItemID
+		} else {
+			std, _ = matchWindowRowStandard(r.QuestionNo, seenNo[nk], standards)
+		}
 		badFree := std == nil && (r.MaxScore < 0 || r.MaxScore > MaxScoreLimit ||
 			(r.Score != nil && (*r.Score < 0 || *r.Score > r.MaxScore || *r.Score > MaxScoreLimit)))
 		needsRev := r.NeedsReview || r.Verdict == "review" || r.Score == nil || !pageValid || len(allInvalidExtra) > 0 || badFree
@@ -273,7 +288,7 @@ func buildGradedRowsFromPayload(
 			alts = r.Alternatives
 		}
 		rows = append(rows, GradedQuestion{
-			AIMeta: meta, QuestionNo: r.QuestionNo, Page: safePage, Pages: normPages, AnchorY: anchorY,
+			AIMeta: meta, PaperItemID: boundSlotID, QuestionNo: r.QuestionNo, Page: safePage, Pages: normPages, AnchorY: anchorY,
 			AnswerRegions: parsedRegions, SelectedOption: NormalizeSelectedOption(r.SelectedOption),
 			PartResults: convertRawPartResults(r.PartResults), Verdict: finalVerdict, Score: finalScore,
 			MaxScore: finalMax, Status: status, PrimaryStatus: status, StudentAnswerLatex: StripNul(r.StudentAnswerLatex),

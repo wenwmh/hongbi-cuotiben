@@ -31,6 +31,7 @@ type GradingInput struct {
 	OnProgress            func(text string)
 	OnMeta                func(meta *AIMeta)
 	OnAnswerSheetDetected func(notice string)
+	OnDetectedStudentName func(name string)
 }
 
 type WindowOptions struct {
@@ -113,6 +114,12 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 	var windowMetas []*AIMeta
 
 	disambigQs, synthToSlot, slotsByNorm, hasDups := disambiguateStandardsForWindow(input.Questions)
+	origBySlotID := make(map[string]StandardItem, len(input.Questions))
+	for _, q := range input.Questions {
+		if q.PaperItemID != "" {
+			origBySlotID[q.PaperItemID] = q
+		}
+	}
 	winInput := input
 	if hasDups {
 		winInput.Questions = disambigQs
@@ -148,7 +155,15 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 		for _, r := range rows {
 			slotKey := ""
 			rowPages := collectRowPages(r)
-			if hasDups {
+			if r.PaperItemID != "" {
+				if orig, ok := origBySlotID[r.PaperItemID]; ok {
+					r.QuestionNo = orig.No
+					r.PaperItemID = orig.PaperItemID
+					slotKey = "slot:" + orig.PaperItemID
+					recordAssignedSlotPages(assignedSlotPages, slotKey, rowPages)
+				}
+			}
+			if slotKey == "" && hasDups {
 				nk := NormalizeQuestionNo(r.QuestionNo)
 				cands := slotsByNorm[nk]
 				if len(cands) > 1 && r.PaperItemID == "" {
@@ -198,11 +213,16 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 				}
 			}
 			key := NormalizeQuestionNo(r.QuestionNo)
-			if hasDups {
-				if slotKey != "" {
-					key = slotKey
-				} else if r.PaperItemID != "" {
-					key = "slot:" + r.PaperItemID
+			if slotKey != "" {
+				key = slotKey
+			} else if r.PaperItemID != "" {
+				key = "slot:" + r.PaperItemID
+			} else if !hasDups {
+				if std := MatchStandard(r.QuestionNo, input.Questions); std != nil && std.PaperItemID != "" {
+					if _, exists := unique["slot:"+std.PaperItemID]; exists {
+						key = "slot:" + std.PaperItemID
+						r.PaperItemID = std.PaperItemID
+					}
 				}
 			}
 			dupInWin := seenInWin[key]

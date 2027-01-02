@@ -41,6 +41,8 @@ type rawAIPartResult struct {
 
 type rawGradeRow struct {
 	CamelParts         []rawAIPartResult `json:"partResults,omitempty"`
+	SlotID             string            `json:"slot_id,omitempty"`
+	SlotIDAlt          string            `json:"slotId,omitempty"`
 	QuestionNo         string            `json:"question_no"`
 	Page               *int              `json:"page"`
 	Pages              []int             `json:"pages"`
@@ -68,6 +70,7 @@ type rawGradesPayload struct {
 	Results                 []rawGradeRow `json:"results"`
 	AnswerSheetWithoutStems bool          `json:"answer_sheet_without_stems"`
 	AnswerSheetNotice       string        `json:"answer_sheet_notice"`
+	DetectedStudentName     string        `json:"detected_student_name"`
 }
 
 var gradesOutputJSONSchema = map[string]any{
@@ -78,6 +81,7 @@ var gradesOutputJSONSchema = map[string]any{
 			"items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"slot_id":              map[string]any{"type": "string"},
 					"question_no":          map[string]any{"type": "string"},
 					"page":                 map[string]any{"type": "integer"},
 					"pages":                map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
@@ -162,6 +166,15 @@ func validateGradeRowWithContext(
 	if len(r.AnswerRegions) > assets.MaxAnswerRegions {
 		return fmt.Errorf("第 %d 题超过 %d 个作答区域，请人工核对", idx+1, assets.MaxAnswerRegions)
 	}
+	rawSlot := strings.TrimSpace(StripNul(r.SlotID))
+	altSlot := strings.TrimSpace(StripNul(r.SlotIDAlt))
+	if rawSlot != "" && altSlot != "" && rawSlot != altSlot {
+		return fmt.Errorf("第 %d 条结果 slot_id 与 slotId 冲突", idx+1)
+	}
+	r.SlotID = firstNonEmpty(rawSlot, altSlot)
+	if len([]rune(r.SlotID)) > 128 {
+		return fmt.Errorf("第 %d 条结果 slot_id 超过 128 字上限", idx+1)
+	}
 	r.QuestionNo = strings.TrimSpace(StripNul(r.QuestionNo))
 	if r.QuestionNo == "" || len([]rune(r.QuestionNo)) > 64 {
 		return fmt.Errorf("第 %d 条结果缺少有效 question_no", idx+1)
@@ -213,7 +226,7 @@ func validateGradeRowWithContext(
 	if len(r.StepScores) > 0 && r.Score != nil && math.Abs(stepSum-*r.Score) > 0.01 {
 		return fmt.Errorf("第 %s 题过程分合计(%g)与总分(%g)不一致", r.QuestionNo, RoundScore2(stepSum), *r.Score)
 	}
-	std, witnessNo, stdCands := matchWindowRowStandardCandidates(r.QuestionNo, occurrence, standards)
+	std, witnessNo, stdCands, slotBound := matchWindowRowStandardWithSlot(r.SlotID, r.QuestionNo, occurrence, standards)
 	if len(r.CamelParts) > 0 {
 		if len(r.PartResults) > 0 {
 			return errors.New("小问明细重复")
@@ -225,10 +238,22 @@ func validateGradeRowWithContext(
 	if err != nil {
 		return err
 	}
-	if matchedStd != nil && matchedStd.No != "" && isSingleBaseInWin {
+	effSlotID := ""
+	if slotBound && matchedStd != nil {
+		effSlotID = matchedStd.PaperItemID
 		witnessNo = matchedStd.No
+	} else if matchedStd != nil {
+		if matchedStd.No != "" && isSingleBaseInWin {
+			witnessNo = matchedStd.No
+		}
+		if matchedStd.PaperItemID != "" && (len(stdCands) == 1 || isSingleBaseInWin) {
+			effSlotID = matchedStd.PaperItemID
+		}
+	} else if len(standards) == 0 && r.SlotID != "" {
+		effSlotID = r.SlotID
+		slotBound = true
 	}
-	return validateGradeRowWitnessFalsification(r, witness, witnessNo, isSingleBaseInWin, knownModNums, stdCands)
+	return validateGradeRowWitnessFalsification(r, witness, effSlotID, slotBound, witnessNo, isSingleBaseInWin, knownModNums, stdCands)
 }
 
 func validateRowAgainstStandardCandidates(

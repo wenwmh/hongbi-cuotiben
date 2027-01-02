@@ -180,3 +180,51 @@ func applyWarningToMeta(m *AIMeta, warning string) *AIMeta {
 	cp.PositionWarning = warning
 	return &cp
 }
+
+// prelockRegradePaperAndQuestionsTx enforces the global 12-table lock order (#2 batches ->
+// #3 papers -> #4 questions ASC -> #7 submissions) before commitRegradeTx locks submissions
+// and upserts question_results, eliminating 40P01 FK lock-inversion deadlocks.
+func prelockRegradePaperAndQuestionsTx(ctx context.Context, tx pgx.Tx, paperID *string, resultID string) error {
+	pid := ""
+	if paperID != nil {
+		pid = strings.TrimSpace(*paperID)
+	}
+	if pid != "" {
+		var lockedPaperID string
+		if err := tx.QueryRow(ctx, `SELECT id FROM papers WHERE id = $1 FOR SHARE`, pid).Scan(&lockedPaperID); err != nil && !db.IsNotFound(err) {
+			return err
+		}
+	}
+	rows, err := tx.Query(ctx, `
+		WITH target_qids AS (
+			SELECT qr.question_id AS qid
+			FROM question_results qr
+			WHERE qr.id = $1 AND qr.question_id IS NOT NULL AND qr.question_id <> ''
+			UNION
+			SELECT pi.question_id AS qid
+			FROM question_results qr
+			JOIN paper_items pi
+			  ON pi.id = coalesce(nullif(qr.paper_item_id, ''), nullif(qr.paper_question_id, ''))
+			WHERE qr.id = $1 AND pi.question_id <> ''
+			UNION
+			SELECT pi.question_id AS qid
+			FROM paper_items pi
+			WHERE $2::text <> '' AND pi.paper_id = $2 AND pi.question_id <> ''
+		)
+		SELECT q.id
+		FROM questions q
+		WHERE q.id IN (SELECT qid FROM target_qids)
+		ORDER BY q.id COLLATE "C" ASC
+		FOR SHARE`, resultID, pid)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var qid string
+		if err := rows.Scan(&qid); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}

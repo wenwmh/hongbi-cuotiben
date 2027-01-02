@@ -37,16 +37,25 @@ func hasDuplicateStandardNos(standards []StandardItem) bool {
 	return false
 }
 
+func matchStandardByExactSlotID(slotID string, standards []StandardItem) *StandardItem {
+	id := strings.TrimSpace(StripNul(slotID))
+	if id == "" || len(standards) == 0 {
+		return nil
+	}
+	for i := range standards {
+		if standards[i].PaperItemID == id {
+			return &standards[i]
+		}
+	}
+	return nil
+}
+
 func MatchStandardBySlot(slotID, questionNoRaw string, standards []StandardItem) *StandardItem {
 	if len(standards) == 0 {
 		return nil
 	}
-	if slotID != "" {
-		for i := range standards {
-			if standards[i].PaperItemID == slotID {
-				return &standards[i]
-			}
-		}
+	if hit := matchStandardByExactSlotID(slotID, standards); hit != nil {
+		return hit
 	}
 	if hasDuplicateStandardNos(standards) {
 		nk := NormalizeQuestionNo(questionNoRaw)
@@ -164,6 +173,14 @@ func matchWindowRowStandard(questionNo string, occurrence int, standards []Stand
 		}
 	}
 	return MatchStandard(questionNo, standards), questionNo
+}
+
+func matchWindowRowStandardWithSlot(slotID, questionNo string, occurrence int, standards []StandardItem) (*StandardItem, string, []*StandardItem, bool) {
+	if hit := matchStandardByExactSlotID(slotID, standards); hit != nil {
+		return hit, hit.No, []*StandardItem{hit}, true
+	}
+	primary, witnessNo, cands := matchWindowRowStandardCandidates(questionNo, occurrence, standards)
+	return primary, witnessNo, cands, false
 }
 
 func matchWindowRowStandardCandidates(questionNo string, occurrence int, standards []StandardItem) (*StandardItem, string, []*StandardItem) {

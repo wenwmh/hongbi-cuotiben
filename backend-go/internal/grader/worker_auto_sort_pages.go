@@ -35,7 +35,7 @@ func (w *GradeSubmissionWorker) maybeAutoSortRenderedPages(
 	rendered []RenderedPageMeta,
 ) ([]RenderedPageMeta, error) {
 	deps := w.Deps
-	if deps == nil || !autoSortEnabled(deps) || len(rendered) < 2 || len(rendered) > maxAutoSortPages {
+	if deps == nil || !autoSortEnabled(deps) || len(rendered) < 1 || len(rendered) > maxAutoSortPages {
 		return rendered, nil
 	}
 	var sources []autoSortSourceAsset
@@ -96,10 +96,18 @@ func (w *GradeSubmissionWorker) maybeAutoSortRenderedPages(
 		w.logAutoSortFailure(batch.ID, "validate order", errors.New("返回页序不是完整排列"))
 		return rendered, nil
 	}
-	if samePageOrder(response.Order) {
+	rotationByIndex := make(map[int]int, len(response.Pages))
+	hasRotation := false
+	for _, p := range response.Pages {
+		if rot := normalizeQuarterTurnDeg(p.RotationDeg); rot != 0 {
+			rotationByIndex[p.Index] = rot
+			hasRotation = true
+		}
+	}
+	if samePageOrder(response.Order) && !hasRotation {
 		return rendered, nil
 	}
-	reordered, err := rewriteSortedRenderedPages(ctx, deps.Store, pageSetID, rendered, response.Order)
+	reordered, err := rewriteSortedAndRotatedRenderedPages(ctx, deps.Store, pageSetID, rendered, response.Order, rotationByIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -186,6 +194,19 @@ func rewriteSortedRenderedPages(
 	rendered []RenderedPageMeta,
 	order []int,
 ) ([]RenderedPageMeta, error) {
+	return rewriteSortedAndRotatedRenderedPages(ctx, store, pageSetID, rendered, order, nil)
+}
+
+func rewriteSortedAndRotatedRenderedPages(
+	ctx context.Context,
+	store interface {
+		Put(context.Context, string, []byte) error
+	},
+	pageSetID string,
+	rendered []RenderedPageMeta,
+	order []int,
+	rotationByIndex map[int]int,
+) ([]RenderedPageMeta, error) {
 	payloads := make([]sortedRenderedPayload, len(order))
 	for newPosition, oldIndex := range order {
 		page := rendered[oldIndex]
@@ -194,10 +215,35 @@ func rewriteSortedRenderedPages(
 			return nil, fmt.Errorf("排页后第 %d 页原图解码失败", oldIndex+1)
 		}
 		preview := full
-		if page.Base64Preview != "" {
-			preview, err = base64.StdEncoding.DecodeString(page.Base64Preview)
-			if err != nil || len(preview) == 0 {
-				preview = full
+		hasDistinctPreview := false
+		if page.Base64Preview != "" && page.Base64Preview != page.Base64Full {
+			if prev, perr := base64.StdEncoding.DecodeString(page.Base64Preview); perr == nil && len(prev) > 0 {
+				preview = prev
+				hasDistinctPreview = true
+			}
+		}
+		if rot := normalizeQuarterTurnDeg(rotationByIndex[oldIndex]); rot != 0 {
+			rotFull, newW, newH, rerr := rotateRasterImageBytesJPEG(full, rot, 92)
+			if rerr != nil {
+				return nil, fmt.Errorf("排页旋正第 %d 页原图失败: %w", oldIndex+1, rerr)
+			}
+			full = rotFull
+			page.Base64Full = base64.StdEncoding.EncodeToString(rotFull)
+			page.WidthPx = max(int32(1), int32(newW))
+			page.HeightPx = max(int32(1), int32(newH))
+			page.RotationDeg = 0
+			if hasDistinctPreview {
+				rotPrev, _, _, perr := rotateRasterImageBytesJPEG(preview, rot, 85)
+				if perr != nil {
+					preview = rotFull
+					page.Base64Preview = page.Base64Full
+				} else {
+					preview = rotPrev
+					page.Base64Preview = base64.StdEncoding.EncodeToString(rotPrev)
+				}
+			} else {
+				preview = rotFull
+				page.Base64Preview = page.Base64Full
 			}
 		}
 		payloads[newPosition] = sortedRenderedPayload{page: page, full: full, preview: preview}

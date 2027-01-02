@@ -11,20 +11,21 @@ import (
 )
 
 type persistGradeInput struct {
-	subID              string
-	batchID            string
-	procToken          string
-	startedWithFormal  bool
-	initPaperID        *string
-	initStandards      []StandardItem
-	merged             map[string]GradedQuestion
-	recheckByNorm      map[string]recheckEntry
-	recheckMetasByNorm map[string][]*AIMeta
-	recheckAuditByNorm map[string]RecheckAuditRecord
-	croppedByNorm      map[string]string
-	sliceKeyByNorm     map[string]string
-	docPageIDByPage    map[int]string
-	answerSheetNotice  *string
+	subID               string
+	batchID             string
+	procToken           string
+	startedWithFormal   bool
+	initPaperID         *string
+	initStandards       []StandardItem
+	merged              map[string]GradedQuestion
+	recheckByNorm       map[string]recheckEntry
+	recheckMetasByNorm  map[string][]*AIMeta
+	recheckAuditByNorm  map[string]RecheckAuditRecord
+	croppedByNorm       map[string]string
+	sliceKeyByNorm      map[string]string
+	docPageIDByPage     map[int]string
+	answerSheetNotice   *string
+	detectedStudentName string
 }
 
 type persistGradeOutput struct {
@@ -118,19 +119,24 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 				submitted[page] = true
 			}
 		}
-		// Page hints are for omissions only and must not alter recheck signatures.
+		// Page hints are for omissions and duplicate-no disambiguation; must not alter recheck signatures.
 		located := activeStandards
-		for _, std := range activeStandards {
-			_, foundNorm := in.merged[NormalizeQuestionNo(std.No)]
-			_, foundSlot := in.merged["slot:"+std.PaperItemID]
-			if foundNorm || (std.PaperItemID != "" && foundSlot) || in.answerSheetNotice != nil {
-				continue
+		needPages := hasDuplicateStandardNos(activeStandards) && liveHasFormal
+		if !needPages {
+			for _, std := range activeStandards {
+				_, foundNorm := in.merged[NormalizeQuestionNo(std.No)]
+				_, foundSlot := in.merged["slot:"+std.PaperItemID]
+				if !foundNorm && (std.PaperItemID == "" || !foundSlot) && in.answerSheetNotice == nil {
+					needPages = true
+					break
+				}
 			}
+		}
+		if needPages {
 			located = append([]StandardItem(nil), activeStandards...)
 			if err := loadStandardPages(ctx, tx, b, liveHasFormal, located); err != nil {
 				return err
 			}
-			break
 		}
 		rows, anomalies := reconcileOnPages(in.merged, located, liveHasFormal, submitted)
 
@@ -212,14 +218,15 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			}
 			var old sqlcgen.QuestionResult
 			hasOld := false
-			slotLookupID := row.PaperItemID
-			if slotLookupID == "" && slotPtr != nil {
-				slotLookupID = slotPtr.ID
+			slotPtrID := ""
+			if slotPtr != nil {
+				slotPtrID = slotPtr.ID
 			}
-			if slotLookupID != "" {
-				if pr, ok := prevBySlotID[slotLookupID]; ok && !consumedPrevID[pr.ID] {
+			for _, sid := range uniqueStrings([]string{row.PaperItemID, slotPtrID}) {
+				if pr, ok := prevBySlotID[sid]; ok && !consumedPrevID[pr.ID] {
 					old, hasOld = pr, true
 					consumedPrevID[pr.ID] = true
+					break
 				}
 			}
 			if !hasOld {
@@ -385,6 +392,13 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			warnPtr = &wMsg
 		}
 		if err := persistSubmissionAnomaliesTx(ctx, tx, s.ID, anomalies); err != nil {
+			return err
+		}
+		paperTitle := ""
+		if lockedPaper != nil {
+			paperTitle = lockedPaper.Title
+		}
+		if err := persistDetectedStudentNameTx(ctx, tx, s.ID, in.detectedStudentName, b.Title, paperTitle); err != nil {
 			return err
 		}
 		subSaved, oldExp, oldExpDet, err := RecomputeSubmissionTx(ctx, q, s, "done", "批改完成", nil, warnPtr)

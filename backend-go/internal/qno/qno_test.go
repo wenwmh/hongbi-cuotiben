@@ -42,3 +42,23 @@ func TestDisplayBareNoAndCanonicalSlotNo(t *testing.T) {
 		t.Fatalf("18.1 collided with 18: %q", qno.CanonicalSlotNo("18.1"))
 	}
 }
+
+// @invariant HB-INV-SHIFTLEFT-CONTRACTS
+func TestPartSubKeyPreservesCircledTier(t *testing.T) {
+	if gotParen, gotCirc := qno.PartSubKey("(1)"), qno.PartSubKey("①"); gotParen != "(1)" || gotCirc != "[1]" || gotParen == gotCirc {
+		t.Fatalf("PartSubKey must distinguish (1) vs ①: paren=%q circ=%q", gotParen, gotCirc)
+	}
+	if got := qno.PartSubKey("（①）"); got != "[1]" {
+		t.Fatalf("PartSubKey((①)) = %q, want [1]", got)
+	}
+	if gotA, gotB := qno.PartSubKey("18(1)(1)"), qno.PartSubKey("18(1)①"); gotA != "18(1)(1)" || gotB != "18(1)[1]" || gotA == gotB {
+		t.Fatalf("PartSubKey must distinguish 3-level 18(1)(1) vs 18(1)①: a=%q b=%q", gotA, gotB)
+	}
+	if got := qno.PartSubKey("（2）②"); got != "(2)[2]" {
+		t.Fatalf("PartSubKey((2)②) = %q, want (2)[2]", got)
+	}
+	// External CanonicalSlotNo compatibility must remain intact.
+	if qno.CanonicalSlotNo("①") != "(1)" {
+		t.Fatalf("CanonicalSlotNo(①) regressed: %q", qno.CanonicalSlotNo("①"))
+	}
+}

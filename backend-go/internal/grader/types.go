@@ -53,7 +53,7 @@ type StandardPartItem struct {
 
 // StandardItem represents a formal paper question or solved draft standard passed to grading/recheck.
 type StandardItem struct {
-	PaperItemID        string             `json:"-"`
+	PaperItemID        string             `json:"slotId,omitempty"`
 	Page               int                `json:"page,omitempty"`
 	No                 string             `json:"no"`
 	Kind               string             `json:"kind,omitempty"`
@@ -164,28 +164,34 @@ type GradedQuestion struct {
 	FocusPartNos             []string           `json:"-"`
 }
 
-// DraftStandardQuestion matches @hongbi/schema draftStandardQuestion (z.strictObject).
+// DraftStandardQuestion matches @hongbi/schema draftStandardQuestion with immutable slot_id & trust metadata.
 type DraftStandardQuestion struct {
-	No            string       `json:"no"`
-	Kind          string       `json:"kind"`
-	MaxScore      float64      `json:"maxScore"`
-	StemLatex     string       `json:"stemLatex"`
-	AnswerLatex   string       `json:"answerLatex"`
-	AnalysisLatex string       `json:"analysisLatex"`
-	Rubric        []RubricItem `json:"rubric"`
+	SlotID           string       `json:"slotId,omitempty"`
+	No               string       `json:"no"`
+	Kind             string       `json:"kind"`
+	MaxScore         float64      `json:"maxScore"`
+	StemLatex        string       `json:"stemLatex"`
+	AnswerLatex      string       `json:"answerLatex"`
+	AnalysisLatex    string       `json:"analysisLatex"`
+	AnswerSource     string       `json:"answerSource,omitempty"`
+	TeacherConfirmed bool         `json:"teacherConfirmed,omitempty"`
+	Rubric           []RubricItem `json:"rubric"`
 }
 
-// DraftStandard matches @hongbi/schema draftStandard (z.strictObject).
+// DraftStandard matches @hongbi/schema draftStandard with pre-batch anchor confirmation metadata.
 type DraftStandard struct {
-	Status             string                  `json:"status"` // "solving" | "ready" | "failed"
-	SourceSubmissionID *string                 `json:"sourceSubmissionId"`
-	SolvingToken       *string                 `json:"solvingToken"`
-	SolvingOwner       *string                 `json:"solvingOwner"`
-	SolvingStartedAt   *string                 `json:"solvingStartedAt"`
-	GeneratedAt        *string                 `json:"generatedAt"`
-	UpdatedAt          string                  `json:"updatedAt"`
-	Error              *string                 `json:"error"`
-	Questions          []DraftStandardQuestion `json:"questions"`
+	Status              string                  `json:"status"` // "solving" | "needs_confirmation" | "ready" | "failed"
+	SourceSubmissionID  *string                 `json:"sourceSubmissionId"`
+	SolvingToken        *string                 `json:"solvingToken"`
+	SolvingOwner        *string                 `json:"solvingOwner"`
+	SolvingStartedAt    *string                 `json:"solvingStartedAt"`
+	GeneratedAt         *string                 `json:"generatedAt"`
+	UpdatedAt           string                  `json:"updatedAt"`
+	Error               *string                 `json:"error"`
+	RequireConfirmation bool                    `json:"requireConfirmation,omitempty"`
+	NeedsConfirmation   bool                    `json:"needsConfirmation,omitempty"`
+	AnchorBlockers      []string                `json:"anchorBlockers,omitempty"`
+	Questions           []DraftStandardQuestion `json:"questions"`
 }
 
 // CalibrationExample matches @hongbi/schema calibrationExample.

@@ -55,12 +55,15 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 				err = in.usage.persist(ctx, tx, in.ownerID)
 			}
 		}()
-		// Strict 13-table lock order: #2 batches -> #7 submissions -> #9 question_results(ALL ASC) -> #12 users -> #13 mistakes
+		// Strict 13-table lock order: #2 batches -> #3 papers -> #4 questions(ASC) -> #7 submissions -> #9 question_results(ALL ASC) -> #12 users -> #13 mistakes
 		liveBatch, err := tq.LockBatchByID(ctx, in.batchID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				return nil
 			}
+			return err
+		}
+		if err := prelockRegradePaperAndQuestionsTx(ctx, tx, liveBatch.PaperID, in.rowID); err != nil {
 			return err
 		}
 		liveSub, err := tq.LockSubmissionByID(ctx, in.subID)

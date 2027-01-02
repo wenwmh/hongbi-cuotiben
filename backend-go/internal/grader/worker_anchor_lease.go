@@ -30,6 +30,11 @@ func renewSolveLease(ctx context.Context, pool *pgxpool.Pool, batchID, token str
 	if formalPaperSupersedesSolveAnchor(renewCtx, q, live.PaperID) {
 		return false
 	}
+	if terminal, terr := isBatchInTerminalReleaseStateTx(renewCtx, tx, live); terr != nil {
+		return true
+	} else if terminal {
+		return false
+	}
 	ds := ParseDraftStandard(live.DraftStandard)
 	if ds == nil || ds.Status != "solving" || derefStr(ds.SolvingToken) != token {
 		return false
@@ -46,16 +51,23 @@ func renewSolveLease(ctx context.Context, pool *pgxpool.Pool, batchID, token str
 	return true
 }
 
-func finalizeSolveAnchorReady(ctx context.Context, pool *pgxpool.Pool, batchID, subID, token string, qs []DraftStandardQuestion) (bool, error) {
+func finalizeSolveAnchorReady(ctx context.Context, pool *pgxpool.Pool, batchID, subID, token string, qs []DraftStandardQuestion) (bool, string, error) {
 	written := false
-	err := runTxWithLockRetry(ctx, pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+	finalStatus := ""
+	err := runTxWithLockRetry(ctx, pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		written = false
+		finalStatus = ""
 		live, err := q.LockBatchByID(ctx, batchID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				return nil
 			}
 			return err
+		}
+		if terminal, terr := isBatchInTerminalReleaseStateTx(ctx, tx, live); terr != nil {
+			return terr
+		} else if terminal {
+			return nil
 		}
 		if formalPaperSupersedesSolveAnchor(ctx, q, live.PaperID) {
 			return nil
@@ -64,10 +76,26 @@ func finalizeSolveAnchorReady(ctx context.Context, pool *pgxpool.Pool, batchID, 
 		if ds == nil || derefStr(ds.SolvingToken) != token {
 			return nil
 		}
+		finalQs := assignDraftSlotIDs(ctx, q, live.PaperID, ds, qs)
+		blockers := collectDraftAnchorBlockers(finalQs)
+		nextStatus := "ready"
+		if len(blockers) > 0 && ds.RequireConfirmation {
+			nextStatus = "needs_confirmation"
+		}
 		ts := NextUpdatedAtISO(ds.UpdatedAt)
 		nextDS := DraftStandard{
-			Status: "ready", SourceSubmissionID: &subID, SolvingToken: nil, SolvingOwner: nil,
-			SolvingStartedAt: nil, GeneratedAt: &ts, UpdatedAt: ts, Error: nil, Questions: qs,
+			Status:              nextStatus,
+			SourceSubmissionID:  &subID,
+			SolvingToken:        nil,
+			SolvingOwner:        nil,
+			SolvingStartedAt:    nil,
+			GeneratedAt:         &ts,
+			UpdatedAt:           ts,
+			Error:               nil,
+			RequireConfirmation: ds.RequireConfirmation,
+			NeedsConfirmation:   len(blockers) > 0,
+			AnchorBlockers:      blockers,
+			Questions:           finalQs,
 		}
 		if err := q.UpdateBatchDraftStandard(ctx, sqlcgen.UpdateBatchDraftStandardParams{
 			ID: batchID, DraftStandard: mustMarshalNoEscape(nextDS),
@@ -75,9 +103,10 @@ func finalizeSolveAnchorReady(ctx context.Context, pool *pgxpool.Pool, batchID, 
 			return err
 		}
 		written = true
+		finalStatus = nextStatus
 		return nil
 	})
-	return written, err
+	return written, finalStatus, err
 }
 
 func handleSolveAnchorErr(parentCtx context.Context, leaseLost *atomic.Bool, pool *pgxpool.Pool, batchID, token string, runErr error, hasRiverQueue bool) (string, error) {
@@ -104,13 +133,20 @@ func handleSolveAnchorErr(parentCtx context.Context, leaseLost *atomic.Bool, poo
 }
 
 // FailSolveAnchorTx marks an active solving draft_standard as failed and notifies waiting workers.
+// If the batch is already published offline or has any returned online submission, it safely
+// abandons overwriting draft_standard.
 func FailSolveAnchorTx(ctx context.Context, pool *pgxpool.Pool, batchID, expectedToken, reason string) error {
 	var updated bool
-	err := runTxWithLockRetry(ctx, pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+	err := runTxWithLockRetry(ctx, pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		updated = false
 		live, err := q.LockBatchByID(ctx, batchID)
 		if err != nil {
 			return err
+		}
+		if terminal, terr := isBatchInTerminalReleaseStateTx(ctx, tx, live); terr != nil {
+			return terr
+		} else if terminal {
+			return nil
 		}
 		ds := ParseDraftStandard(live.DraftStandard)
 		if ds == nil || ds.Status != "solving" || derefStr(ds.SolvingToken) != expectedToken {

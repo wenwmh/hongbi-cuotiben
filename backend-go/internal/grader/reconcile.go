@@ -10,16 +10,13 @@ import (
 func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestion) GradedQuestion {
 	sorted := append([]GradedQuestion(nil), childRows...)
 	sort.Slice(sorted, func(i, j int) bool { return CompareQuestionNos(sorted[i].QuestionNo, sorted[j].QuestionNo) < 0 })
-	byNorm := make(map[string]StandardPartItem, len(std.Parts))
-	for _, p := range std.Parts {
-		byNorm[NormalizeQuestionNo(p.PartNo)] = p
-	}
+	partIdx := newStandardPartIndex(std.Parts)
 	partResults := make([]GradedPartResult, len(sorted))
 	for i, row := range sorted {
 		parsed := ParseHierarchicalQuestionNo(row.QuestionNo)
 		subNo := firstNonEmpty(parsed.SubLabel, fmt.Sprintf("(%d)", i+1))
 		partNo, partID := subNo, ""
-		if sp, ok := byNorm[NormalizeQuestionNo(subNo)]; ok {
+		if sp, ok := partIdx.lookup(subNo); ok {
 			partNo, partID = sp.PartNo, sp.ID
 		}
 		partResults[i] = GradedPartResult{
@@ -43,11 +40,11 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 	mergedPages := sortIntsUniq(allPages)
 	covered := make(map[string]bool)
 	for _, pr := range partResults {
-		covered[NormalizeQuestionNo(pr.PartNo)] = true
+		covered[partSubKey(pr.PartNo)] = true
 	}
 	var missing []string
 	for _, sp := range std.Parts {
-		if !covered[NormalizeQuestionNo(sp.PartNo)] {
+		if !covered[partSubKey(sp.PartNo)] {
 			missing = append(missing, sp.PartNo)
 		}
 	}
@@ -159,14 +156,14 @@ func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, stan
 	for k, v := range merged {
 		working[k] = v
 	}
+	compositeByNorm := buildCompositeStandardsByNorm(standards)
 	for _, std := range standards {
-		if len(std.Parts) == 0 || dupNormSet[NormalizeQuestionNo(std.No)] {
+		if len(std.Parts) == 0 {
 			continue
 		}
 		var directKey string
 		for k, row := range working {
-			if (std.PaperItemID != "" && row.PaperItemID == std.PaperItemID) ||
-				(row.PaperItemID == "" && MatchStandard(row.QuestionNo, []StandardItem{std}) != nil) {
+			if matchesCompositeParentRow(std, row, dupNormSet, compositeByNorm) {
 				directKey = k
 				break
 			}
@@ -174,11 +171,10 @@ func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, stan
 		var childKeys []string
 		var childRows []GradedQuestion
 		for k, row := range working {
-			if row.PaperItemID != "" || MatchStandard(row.QuestionNo, standards) != nil {
+			if k == directKey {
 				continue
 			}
-			parsed := ParseHierarchicalQuestionNo(row.QuestionNo)
-			if parsed.SubLabel != "" && MatchStandard(parsed.ParentNo, []StandardItem{std}) != nil {
+			if matchesCompositeFlatChildRow(std, row, standards, dupNormSet, compositeByNorm) {
 				childKeys = append(childKeys, k)
 				childRows = append(childRows, row)
 			}

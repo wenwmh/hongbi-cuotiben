@@ -44,6 +44,13 @@ func (w *GradeSubmissionWorker) ensureDraftStandardForGrade(
 		if action == "done" {
 			return liveBatch, nil
 		}
+		if action == "needs_confirmation" {
+			_, _ = w.updateSubmissionState(ctx, sub.ID, procToken, "grading", "批次定锚待教师确认，请核对草稿标准后继续批改", nil, sub.PageCount, sub.RenderedPageSetID)
+			if deps.RiverClient != nil {
+				return initBatch, errSnoozeForAnchor
+			}
+			return initBatch, ErrDraftNeedsConfirmation
+		}
 		if action == "enqueued" {
 			_ = PublishBatchEvent(ctx, deps.Pool, BatchEventPayload{
 				Type: "batch_draft", BatchID: initBatch.ID, Status: "solving", ProgressText: "正在独立求解生成批次共享标准",
@@ -70,6 +77,13 @@ func (w *GradeSubmissionWorker) ensureDraftStandardForGrade(
 			ds := ParseDraftStandard(latest.DraftStandard)
 			if !needsSolveBeforeGradeLive(ctx, sqlcgen.New(deps.Pool), latest) || (ds != nil && ds.Status == "ready" && len(ds.Questions) > 0) {
 				return latest, nil
+			}
+			if ds != nil && ds.Status == "needs_confirmation" {
+				_, _ = w.updateSubmissionState(ctx, sub.ID, procToken, "grading", "批次定锚待教师确认，请核对草稿标准后继续批改", nil, sub.PageCount, sub.RenderedPageSetID)
+				if deps.RiverClient != nil {
+					return initBatch, errSnoozeForAnchor
+				}
+				return initBatch, ErrDraftNeedsConfirmation
 			}
 			if ds != nil && ds.Status == "failed" {
 				return initBatch, fmt.Errorf("批次共享标准定锚失败：%s", firstNonEmpty(derefStr(ds.Error), "请检查模型配置后重试"))
@@ -113,6 +127,10 @@ func (w *GradeSubmissionWorker) acquireOrWaitSolveLease(
 			action, token = "done", ""
 			return nil
 		}
+		if ds != nil && ds.Status == "needs_confirmation" {
+			action, token = "needs_confirmation", ""
+			return nil
+		}
 		if IsSolveLeaseActive(ds, time.Now().UTC(), leaseDur) {
 			action, token = "wait", derefStr(ds.SolvingToken)
 			return nil
@@ -143,6 +161,7 @@ func (w *GradeSubmissionWorker) acquireOrWaitSolveLease(
 		}
 		if ds != nil {
 			nextDS.GeneratedAt = ds.GeneratedAt
+			nextDS.RequireConfirmation = ds.RequireConfirmation
 			if len(ds.Questions) > 0 {
 				nextDS.Questions = ds.Questions
 			}
@@ -196,6 +215,12 @@ func (w *GradeSubmissionWorker) waitForDraftStandard(ctx context.Context, batchI
 		ds := ParseDraftStandard(live.DraftStandard)
 		if ds != nil && ds.Status == "ready" && len(ds.Questions) > 0 {
 			return live, nil
+		}
+		if ds != nil && ds.Status == "needs_confirmation" {
+			if snoozeOnActiveLease {
+				return live, errSnoozeForAnchor
+			}
+			return live, ErrDraftNeedsConfirmation
 		}
 		if ds != nil && ds.Status == "failed" {
 			return live, fmt.Errorf("批次共享标准定锚失败：%s", firstNonEmpty(derefStr(ds.Error), "请检查模型配置后重试"))

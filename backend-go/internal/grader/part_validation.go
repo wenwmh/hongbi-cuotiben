@@ -5,7 +5,49 @@ import (
 	"fmt"
 	"math"
 	"strings"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
+
+func partSubKey(raw string) string {
+	return qno.PartSubKey(raw)
+}
+
+type standardPartIndex struct {
+	byStrict map[string]StandardPartItem
+	byLoose  map[string][]StandardPartItem
+}
+
+func newStandardPartIndex(specs []StandardPartItem) standardPartIndex {
+	idx := standardPartIndex{
+		byStrict: make(map[string]StandardPartItem, len(specs)),
+		byLoose:  make(map[string][]StandardPartItem, len(specs)),
+	}
+	for _, sp := range specs {
+		sk := partSubKey(sp.PartNo)
+		if sk != "" {
+			idx.byStrict[sk] = sp
+		}
+		if lk := NormalizeQuestionNo(sp.PartNo); lk != "" {
+			idx.byLoose[lk] = append(idx.byLoose[lk], sp)
+		}
+	}
+	return idx
+}
+
+func (idx standardPartIndex) lookup(rawPartNo string) (StandardPartItem, bool) {
+	if sk := partSubKey(rawPartNo); sk != "" {
+		if sp, ok := idx.byStrict[sk]; ok {
+			return sp, true
+		}
+	}
+	if lk := NormalizeQuestionNo(rawPartNo); lk != "" {
+		if cands := idx.byLoose[lk]; len(cands) == 1 {
+			return cands[0], true
+		}
+	}
+	return StandardPartItem{}, false
+}
 
 // Accept both wire conventions but never allow contradictory aliases.
 func (s *rawAIStepScore) UnmarshalJSON(data []byte) error {
@@ -40,7 +82,7 @@ func validateRawParts(raw []rawAIPartResult, std *StandardItem) ([]GradedPartRes
 	parts := convertRawPartResults(raw)
 	for i, p := range raw {
 		if (p.PartID != "" && p.PartIDAlt != "" && p.PartID != p.PartIDAlt) ||
-			(p.PartNo != "" && p.PartNoAlt != "" && NormalizeQuestionNo(p.PartNo) != NormalizeQuestionNo(p.PartNoAlt)) ||
+			(p.PartNo != "" && p.PartNoAlt != "" && partSubKey(p.PartNo) != partSubKey(p.PartNoAlt)) ||
 			(p.MaxScore != nil && p.MaxScoreAlt != nil && *p.MaxScore != *p.MaxScoreAlt) ||
 			(len(p.StepScores) > 0 && len(p.StepScoresAlt) > 0) {
 			return nil, fmt.Errorf("第 %d 个小问字段冲突", i+1)
@@ -60,39 +102,62 @@ func validateRawParts(raw []rawAIPartResult, std *StandardItem) ([]GradedPartRes
 	return NormalizeParts(parts, specs)
 }
 
-// NormalizeParts resolves by unique number. A supplied ID must identify that exact part.
+// NormalizeParts resolves by unique sub-question key (preserving circled ①..⑳ vs (1)..(20) tiers).
+// A supplied ID must identify that exact part.
 func NormalizeParts(parts []GradedPartResult, specs []StandardPartItem) ([]GradedPartResult, error) {
-	byNo := make(map[string]StandardPartItem)
-	ids := make(map[string]bool)
+	byStrict := make(map[string]StandardPartItem, len(specs))
+	byLoose := make(map[string][]StandardPartItem, len(specs))
+	ids := make(map[string]bool, len(specs))
 	for _, sp := range specs {
-		key := NormalizeQuestionNo(sp.PartNo)
-		if _, dup := byNo[key]; dup || key == "" || (sp.ID != "" && ids[sp.ID]) {
+		sk := partSubKey(sp.PartNo)
+		if _, dup := byStrict[sk]; dup || sk == "" || (sp.ID != "" && ids[sp.ID]) {
 			return nil, fmt.Errorf("标准小问编号或 ID 不唯一")
 		}
-		byNo[key] = sp
-		ids[sp.ID] = true
+		byStrict[sk] = sp
+		if lk := NormalizeQuestionNo(sp.PartNo); lk != "" {
+			byLoose[lk] = append(byLoose[lk], sp)
+		}
+		if sp.ID != "" {
+			ids[sp.ID] = true
+		}
 	}
 	if len(specs) > 0 && len(parts) != len(specs) {
 		return nil, fmt.Errorf("必须完整覆盖全部 %d 个标准小问", len(specs))
 	}
-	seen := make(map[string]bool)
-	seenIDs := make(map[string]bool)
+	seen := make(map[string]bool, len(parts))
+	seenIDs := make(map[string]bool, len(parts))
 	out := make([]GradedPartResult, 0, len(parts))
 	for _, p := range parts {
-		key := NormalizeQuestionNo(p.PartNo)
-		if key == "" || seen[key] || (p.PartID != "" && seenIDs[p.PartID]) {
+		sk := partSubKey(p.PartNo)
+		if sk == "" {
 			return nil, fmt.Errorf("小问 %s 编号或 ID 缺失或重复", p.PartNo)
 		}
-		seen[key], seenIDs[p.PartID] = true, true
-		sp, found := byNo[key]
+		var sp StandardPartItem
+		resolvedKey := sk
 		if len(specs) > 0 {
+			found := false
+			if hit, ok := byStrict[sk]; ok {
+				sp, found = hit, true
+			} else if cands := byLoose[NormalizeQuestionNo(p.PartNo)]; len(cands) == 1 {
+				sp, found = cands[0], true
+			}
 			if !found || (p.PartID != "" && p.PartID != sp.ID) {
 				return nil, fmt.Errorf("小问 %s 与标准 ID 不匹配", p.PartNo)
+			}
+			resolvedKey = partSubKey(sp.PartNo)
+			if seen[resolvedKey] || (p.PartID != "" && seenIDs[p.PartID]) {
+				return nil, fmt.Errorf("小问 %s 编号或 ID 缺失或重复", p.PartNo)
 			}
 			if math.Abs(p.MaxScore-sp.MaxScore) > 1e-9 {
 				return nil, fmt.Errorf("小问 %s 满分与标准不符", p.PartNo)
 			}
 			p.PartID, p.PartNo = sp.ID, sp.PartNo
+		} else if seen[resolvedKey] || (p.PartID != "" && seenIDs[p.PartID]) {
+			return nil, fmt.Errorf("小问 %s 编号或 ID 缺失或重复", p.PartNo)
+		}
+		seen[resolvedKey] = true
+		if p.PartID != "" {
+			seenIDs[p.PartID] = true
 		}
 		if v := ValidateScoreVerdictInvariant(p.Verdict, p.Score, p.MaxScore); v != nil {
 			return nil, fmt.Errorf("小问 %s %s", p.PartNo, v.Message)

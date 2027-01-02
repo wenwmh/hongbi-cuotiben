@@ -216,14 +216,11 @@ func EnforceSafetyGates(row GradedQuestion, std *StandardItem) GradedQuestion {
 
 	// G1-5: Final answer symbol / value verification & Verified-Conclusion protection (flat + composite parts).
 	if std != nil && len(std.Parts) > 0 && len(next.PartResults) > 0 {
-		partSpecByNo := make(map[string]StandardPartItem, len(std.Parts))
-		for _, sp := range std.Parts {
-			partSpecByNo[NormalizeQuestionNo(sp.PartNo)] = sp
-		}
+		partIdx := newStandardPartIndex(std.Parts)
 		var focusNos []string
 		for i := range next.PartResults {
 			pr := &next.PartResults[i]
-			sp, ok := partSpecByNo[NormalizeQuestionNo(pr.PartNo)]
+			sp, ok := partIdx.lookup(pr.PartNo)
 			if !ok || strings.TrimSpace(sp.AnswerLatex) == "" {
 				continue
 			}

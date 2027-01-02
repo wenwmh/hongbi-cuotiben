@@ -81,10 +81,10 @@ func HavePartResultsDisagreement(a, b []GradedPartResult) bool {
 	}
 	mapB := make(map[string]GradedPartResult, len(b))
 	for _, p := range b {
-		mapB[NormalizeQuestionNo(p.PartNo)] = p
+		mapB[partSubKey(p.PartNo)] = p
 	}
 	for _, pa := range a {
-		pb, ok := mapB[NormalizeQuestionNo(pa.PartNo)]
+		pb, ok := mapB[partSubKey(pa.PartNo)]
 		if !ok || !sameOptScore(pa.Score, pb.Score) || pa.Verdict != pb.Verdict ||
 			differentReadings(pa.StudentAnswerLatex, pb.StudentAnswerLatex) ||
 			!SameScore(pa.MaxScore, pb.MaxScore) || haveStepScoreDisagreement(pa.StepScores, pb.StepScores) {
@@ -142,10 +142,10 @@ func MergePartResults(existing, incoming []GradedPartResult, preferIncomingOnTie
 	}
 	byKey := make(map[string]GradedPartResult)
 	for _, pr := range existing {
-		byKey[NormalizeQuestionNo(pr.PartNo)] = pr
+		byKey[partSubKey(pr.PartNo)] = pr
 	}
 	for _, pr := range incoming {
-		k := NormalizeQuestionNo(pr.PartNo)
+		k := partSubKey(pr.PartNo)
 		prev, ok := byKey[k]
 		if !ok {
 			byKey[k] = pr

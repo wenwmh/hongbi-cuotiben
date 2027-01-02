@@ -94,7 +94,7 @@ func partReadingsDiffer(a, b []GradedPartResult) bool {
 	}
 	for _, p := range a {
 		for _, other := range b {
-			if NormalizeQuestionNo(p.PartNo) == NormalizeQuestionNo(other.PartNo) &&
+			if partSubKey(p.PartNo) == partSubKey(other.PartNo) &&
 				normalizeReading(p.StudentAnswerLatex) != normalizeReading(other.StudentAnswerLatex) {
 				return true
 			}
@@ -159,7 +159,7 @@ func ComparePrimaryAndBlindRecheck(primary RecheckPrimarySummary, rc *QuestionRe
 	detailsMissing := len(standard.Rubric) > 0 && len(rc.StepScores) != len(standard.Rubric)
 	for _, sp := range standard.Parts {
 		for _, p := range rc.PartResults {
-			if NormalizeQuestionNo(sp.PartNo) == NormalizeQuestionNo(p.PartNo) && len(sp.Rubric) > 0 && len(p.StepScores) != len(sp.Rubric) {
+			if partSubKey(sp.PartNo) == partSubKey(p.PartNo) && len(sp.Rubric) > 0 && len(p.StepScores) != len(sp.Rubric) {
 				detailsMissing = true
 			}
 		}

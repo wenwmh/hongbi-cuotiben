@@ -77,17 +77,96 @@ func (s *reconcileSlotIndex) match(row GradedQuestion) (*StandardItem, int) {
 }
 
 func (s *reconcileSlotIndex) slotKey(no, itemID string, idx int) string {
+	if itemID != "" {
+		return "slot:" + itemID
+	}
 	k := NormalizeQuestionNo(no)
 	if !s.hasDups {
 		return k
-	}
-	if itemID != "" {
-		return "slot:" + itemID
 	}
 	if idx >= 0 {
 		return fmt.Sprintf("idx:%d:%s", idx, k)
 	}
 	return k
+}
+
+func buildCompositeStandardsByNorm(standards []StandardItem) map[string][]StandardItem {
+	byNorm := make(map[string][]StandardItem)
+	for _, s := range standards {
+		if len(s.Parts) == 0 {
+			continue
+		}
+		nk := NormalizeQuestionNo(s.No)
+		byNorm[nk] = append(byNorm[nk], s)
+	}
+	return byNorm
+}
+
+func isUniqueCompositePageMatch(std StandardItem, rowPage int, peers []StandardItem) bool {
+	if std.Page <= 0 || rowPage <= 0 || std.Page != rowPage {
+		return false
+	}
+	matches := 0
+	for _, p := range peers {
+		if p.Page <= 0 {
+			return false
+		}
+		if p.Page == rowPage {
+			matches++
+		}
+	}
+	return matches == 1
+}
+
+func matchesCompositeParentRow(
+	std StandardItem,
+	row GradedQuestion,
+	dupNormSet map[string]bool,
+	compositeByNorm map[string][]StandardItem,
+) bool {
+	if std.PaperItemID != "" && row.PaperItemID == std.PaperItemID {
+		return true
+	}
+	if row.PaperItemID != "" {
+		return false
+	}
+	if MatchStandard(row.QuestionNo, []StandardItem{std}) == nil {
+		return false
+	}
+	nk := NormalizeQuestionNo(std.No)
+	if !dupNormSet[nk] {
+		return true
+	}
+	if len(row.PartResults) == 0 {
+		return false
+	}
+	peers := compositeByNorm[nk]
+	return len(peers) == 1 || isUniqueCompositePageMatch(std, row.Page, peers)
+}
+
+func matchesCompositeFlatChildRow(
+	std StandardItem,
+	row GradedQuestion,
+	standards []StandardItem,
+	dupNormSet map[string]bool,
+	compositeByNorm map[string][]StandardItem,
+) bool {
+	parsed := ParseHierarchicalQuestionNo(row.QuestionNo)
+	if parsed.SubLabel == "" || MatchStandard(parsed.ParentNo, []StandardItem{std}) == nil {
+		return false
+	}
+	if row.PaperItemID != "" {
+		return std.PaperItemID != "" && row.PaperItemID == std.PaperItemID
+	}
+	if MatchStandard(row.QuestionNo, standards) != nil {
+		return false
+	}
+	nk := NormalizeQuestionNo(std.No)
+	if !dupNormSet[nk] {
+		return true
+	}
+	peers := compositeByNorm[nk]
+	return len(peers) == 1 || isUniqueCompositePageMatch(std, row.Page, peers)
 }
 
 func buildExpandedFlatChildRow(row GradedQuestion, std StandardItem, pr GradedPartResult, meta *AIMeta) GradedQuestion {

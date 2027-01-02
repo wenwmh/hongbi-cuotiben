@@ -139,7 +139,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 					if ck == "" {
 						continue
 					}
-					sk := slotKey{slotID: sn.PaperSlotID, qNorm: qNorm, partNorm: NormalizeQuestionNo(pr.PartNo)}
+					sk := slotKey{slotID: sn.PaperSlotID, qNorm: qNorm, partNorm: partSubKey(pr.PartNo)}
 					obsBySlot[sk] = append(obsBySlot[sk], consensusObs{
 						Row: sn, PartNo: pr.PartNo, RawAns: strings.TrimSpace(pr.StudentAnswerLatex),
 						CanonKey: ck, Verdict: pr.Verdict, Score: pr.Score, MaxScore: pr.MaxScore,
@@ -166,7 +166,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 		}
 
 		plans := make(map[string]*consensusRecallPlan)
-		addRecall := func(obs consensusObs, prompt string) {
+		addRecall := func(obs consensusObs, prompt string, grpSummary ConsensusGroupSummary) {
 			if obs.Row.TeacherOverridden || obs.Row.Status != "ok" || returnedSubs[obs.Row.SubID] {
 				return
 			}
@@ -180,6 +180,9 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 			}
 			if obs.PartNo != "" && !containsStr(pl.FocusPartNos, obs.PartNo) {
 				pl.FocusPartNos = append(pl.FocusPartNos, obs.PartNo)
+			}
+			if grpSummary.ConsensusGroupKey != "" {
+				pl.ConsensusGroups = mergeConsensusGroups(pl.ConsensusGroups, []ConsensusGroupSummary{grpSummary})
 			}
 		}
 
@@ -203,8 +206,9 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 			}
 
 			// Rule C1: Identical canonical answer receiving conflicting verdicts or atomic scores across classmates.
-			for _, grp := range byAns {
-				if countDistinctSubs(grp) < 2 {
+			for ck, grp := range byAns {
+				peerCnt := countDistinctSubs(grp)
+				if peerCnt < 2 {
 					continue
 				}
 				verdictCnt := make(map[string]int)
@@ -233,19 +237,20 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 				if !hasSplit {
 					continue
 				}
-				dispAns := TruncateRunes(firstNonEmpty(grp[0].RawAns, grp[0].CanonKey), 40)
+				grpSummary := buildConsensusGroupSummary(batchID, sk.slotID, sk.qNorm, sk.partNorm, grp[0].PartNo, ck, grp, peerCnt)
+				dispAns := TruncateRunes(firstNonEmpty(grp[0].RawAns, ck), 40)
 				prefix := ""
 				if grp[0].PartNo != "" {
 					prefix = "小问 " + grp[0].PartNo + "："
 				}
 				prompt := fmt.Sprintf("%s同班 %d 人作答「%s」，判分不一致（正确 %d、半对 %d、错误 %d），请统一裁定",
-					prefix, len(grp), dispAns, verdictCnt["correct"], verdictCnt["partial"], verdictCnt["wrong"])
+					prefix, peerCnt, dispAns, verdictCnt["correct"], verdictCnt["partial"], verdictCnt["wrong"])
 
 				if goldVerdict != "" && !goldConflict {
 					for _, ob := range grp {
 						scoreMismatch := goldScoreCents != nil && ob.Score != nil && ToScoreCents(*ob.Score) != *goldScoreCents
 						if ob.Verdict != goldVerdict || scoreMismatch {
-							addRecall(ob, prompt)
+							addRecall(ob, prompt, grpSummary)
 						}
 					}
 					continue
@@ -260,19 +265,19 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 				hasCorrectPeer := verdictCnt["correct"] > 0
 				for _, ob := range grp {
 					if noStrictMajority || ob.Verdict != topVerdict || (hasCorrectPeer && ob.Verdict != "correct") {
-						addRecall(ob, prompt)
+						addRecall(ob, prompt, grpSummary)
 					}
 				}
 			}
 
 			// Rule C2: Cohort majority (>=4 students & >=40%) contradicts unverified AI DraftStandard (<10% match).
 			totalSubs := countDistinctSubs(list)
-			if !liveFormal && std != nil && totalSubs >= 4 {
+			if !liveFormal && std != nil && std.AnswerSource != "teacher" && std.AnswerSource != "official" && totalSubs >= 4 {
 				stdAns := std.AnswerLatex
 				if sk.partNorm != "" {
 					stdAns = ""
 					for _, sp := range std.Parts {
-						if NormalizeQuestionNo(sp.PartNo) == sk.partNorm {
+						if partSubKey(sp.PartNo) == sk.partNorm {
 							stdAns = sp.AnswerLatex
 							break
 						}
@@ -287,6 +292,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 							if ck == stdKey || grpSubs < 4 || float64(grpSubs)/float64(totalSubs) < 0.40 {
 								continue
 							}
+							grpSummary := buildConsensusGroupSummary(batchID, sk.slotID, sk.qNorm, sk.partNorm, grp[0].PartNo, ck, grp, grpSubs)
 							prefix := ""
 							if grp[0].PartNo != "" {
 								prefix = "小问 " + grp[0].PartNo + "："
@@ -296,7 +302,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 								prefix, grpSubs, totalSubs, dispAns, TruncateRunes(stdAns, 40))
 							for _, ob := range grp {
 								if ob.Verdict == "wrong" || ob.Verdict == "partial" {
-									addRecall(ob, prompt)
+									addRecall(ob, prompt, grpSummary)
 								}
 							}
 						}
@@ -374,6 +380,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 			if ev.DecisionSource == "" {
 				ev.DecisionSource = "cohort_consensus"
 			}
+			applyConsensusGroupsToEvidence(&ev, pl.ConsensusGroups)
 			tag, uerr := tx.Exec(ctx, `
 				UPDATE question_results
 				SET status = 'needs_review', review_evidence = $2, updated_at = $3
