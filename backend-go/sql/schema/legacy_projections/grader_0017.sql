@@ -9,7 +9,8 @@ ALTER TABLE batches
 ALTER TABLE submissions
   DROP COLUMN grading_anomalies,
   DROP COLUMN is_late,
-  DROP COLUMN dismissed_grading_anomalies;
+  DROP COLUMN dismissed_grading_anomalies,
+  DROP COLUMN detected_student_name;
 
 ALTER TABLE question_results
   DROP COLUMN recheck_status,

@@ -300,6 +300,7 @@ type Question struct {
 	HasAnswerConflict  bool
 	MathWitnessStatus  string
 	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 type QuestionFigure struct {

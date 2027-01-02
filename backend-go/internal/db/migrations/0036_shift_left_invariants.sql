@@ -5,7 +5,11 @@ ALTER TABLE questions
   ADD COLUMN IF NOT EXISTS has_answer_conflict boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS math_witness_status text NOT NULL DEFAULT 'not_applicable'
     CHECK (math_witness_status IN ('not_applicable', 'verified', 'unverified', 'falsified')),
-  ADD COLUMN IF NOT EXISTS is_placeholder_stem boolean NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS is_placeholder_stem boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS merge_diagnostics jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+ALTER TABLE submissions
+  ADD COLUMN IF NOT EXISTS detected_student_name text;
 
 CREATE OR REPLACE FUNCTION hongbi_is_placeholder_stem(raw_stem text, display_no text DEFAULT '')
 RETURNS boolean
@@ -278,3 +282,49 @@ WHERE m.analysis_latex <> ''
       )
     )
   );
+
+-- Demote legacy 0027 auto-generated flat AI taxonomy_nodes linked exclusively to unverified
+-- AI/unanswered questions back into candidate knowledge_points (keeping teacher-organized trees intact).
+WITH legacy_ai_nodes AS (
+  SELECT n.id
+  FROM taxonomy_nodes n
+  WHERE n.parent_id IS NULL
+    AND n.sort_order = 0
+    AND NOT EXISTS (SELECT 1 FROM taxonomy_nodes c WHERE c.parent_id = n.id)
+    AND NOT EXISTS (
+      SELECT 1
+      FROM question_taxonomy_links l
+      JOIN questions q ON q.id = l.question_id
+      WHERE l.node_id = n.id
+        AND (q.pool_status = 'verified' OR q.answer_source IN ('official', 'teacher'))
+    )
+),
+affected_questions AS (
+  SELECT DISTINCT l.question_id
+  FROM question_taxonomy_links l
+  JOIN legacy_ai_nodes lan ON lan.id = l.node_id
+),
+deleted_links AS (
+  DELETE FROM question_taxonomy_links l
+  USING legacy_ai_nodes lan
+  WHERE l.node_id = lan.id
+  RETURNING l.node_id
+),
+deleted_nodes AS (
+  DELETE FROM taxonomy_nodes n
+  USING legacy_ai_nodes lan
+  WHERE n.id = lan.id
+  RETURNING n.id
+)
+UPDATE questions q
+SET topic_ids = COALESCE(
+  (
+    SELECT jsonb_agg(elem ORDER BY ord)
+    FROM jsonb_array_elements_text(
+      CASE WHEN jsonb_typeof(q.topic_ids) = 'array' THEN q.topic_ids ELSE '[]'::jsonb END
+    ) WITH ORDINALITY AS t(elem, ord)
+    WHERE NOT EXISTS (SELECT 1 FROM legacy_ai_nodes lan WHERE lan.id = t.elem)
+  ),
+  '[]'::jsonb
+)
+WHERE q.id IN (SELECT question_id FROM affected_questions);

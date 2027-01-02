@@ -311,6 +311,7 @@ type Question struct {
 	HasAnswerConflict  bool
 	MathWitnessStatus  string
 	IsPlaceholderStem  bool
+	MergeDiagnostics   []byte
 }
 
 type QuestionFigure struct {
@@ -514,6 +515,7 @@ type Submission struct {
 	GradingAnomalies          []byte
 	IsLate                    bool
 	DismissedGradingAnomalies []byte
+	DetectedStudentName       *string
 }
 
 type SubmissionAssetHash struct {

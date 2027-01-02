@@ -348,7 +348,11 @@ ALTER TABLE questions
   ADD COLUMN IF NOT EXISTS has_answer_conflict boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS math_witness_status text NOT NULL DEFAULT 'not_applicable'
     CHECK (math_witness_status IN ('not_applicable', 'verified', 'unverified', 'falsified')),
-  ADD COLUMN IF NOT EXISTS is_placeholder_stem boolean NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS is_placeholder_stem boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS merge_diagnostics jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+ALTER TABLE submissions
+  ADD COLUMN IF NOT EXISTS detected_student_name text;
 
 ALTER TABLE questions
   ADD CONSTRAINT questions_verified_trust_chk CHECK (
