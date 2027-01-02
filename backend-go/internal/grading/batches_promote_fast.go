@@ -34,26 +34,17 @@ func (s *Service) promoteFastTx(
 		if err != nil {
 			return nil, errConflict("批次不存在")
 		}
+		if err := checkBatchNotPublishedOrReturnedTx(
+			ctx, tx, liveBatch,
+			"当前批次已发布成绩，请先撤回成绩发布后再固化试卷",
+			"在线作业已有已发还答卷，无法固化替换试卷",
+		); err != nil {
+			return nil, err
+		}
 		oldDraftID := liveBatch.PaperID
-		oldAutoDraftQIDs := make(map[string]bool)
-		if oldDraftID != nil {
-			op, pErr := qtx.LockPaperByID(ctx, *oldDraftID)
-			if pErr == nil && !isAutoDraftPaper(&op) {
-				return nil, errConflict("当前批次已关联结构化试卷，请勿重复固化")
-			}
-			for _, qid := range collectPaperQuestionIDsTx(ctx, qtx, []string{*oldDraftID}) {
-				oldAutoDraftQIDs[qid] = true
-			}
-			if len(oldAutoDraftQIDs) > 0 {
-				qids := make([]string, 0, len(oldAutoDraftQIDs))
-				for qid := range oldAutoDraftQIDs {
-					qids = append(qids, qid)
-				}
-				sort.Strings(qids)
-				if _, err := qtx.LockQuestionsByIDs(ctx, qids); err != nil {
-					return nil, err
-				}
-			}
+		oldAutoDraftQIDs, err := lockOldDraftPaperQuestionsTx(ctx, qtx, oldDraftID)
+		if err != nil {
+			return nil, err
 		}
 
 		lockedSubs, err := qtx.LockSubmissionsByBatchID(ctx, liveBatch.ID)
@@ -310,7 +301,7 @@ func (s *Service) promoteFastTx(
 				return nil, err
 			}
 			qid := dq.id
-			suppressAI := isUnverifiedAIQuestion(itemPoolStatus, ansSrc)
+			suppressAI := isUnverifiedAIQuestion(itemPoolStatus, ansSrc) || hasUnverifiedAnalysisWarning(dq.analysis, nil)
 			slotAna := dq.analysis
 			if suppressAI {
 				slotAna = ""
@@ -405,8 +396,9 @@ func (s *Service) promoteFastTx(
 					}
 					if _, err := syncMistakeTx(ctx, qtx, syncMistakeOpts{
 						OwnerID: *ls.StudentID, Result: savedRow, Slot: q,
-						HideAnalysis: !liveBatch.Published || !liveBatch.ShowAnswers,
-						Now:          ts, RetiredFigures: &retiredFigs, RetiredCorrs: &retiredCorrs,
+						HideAnalysis:     !liveBatch.Published || !liveBatch.ShowAnswers,
+						BatchShowAnswers: liveBatch.Published && liveBatch.ShowAnswers,
+						Now:              ts, RetiredFigures: &retiredFigs, RetiredCorrs: &retiredCorrs,
 					}); err != nil {
 						return nil, err
 					}

@@ -138,9 +138,10 @@ func (s *Service) handleRegradeResult(w http.ResponseWriter, r *http.Request) er
 	opts := RegradeOptions{RequestID: reqID, Instructions: req.Instructions, PromptTemplateID: promptOpt}
 
 	var retiredFigs, retiredCorrs []string
+	var oldExp, oldExpDet *string
 	var stuOwnerID string
 	savedRow, err := withTransientRetry(r.Context(), func() (sqlcgen.QuestionResult, error) {
-		retiredFigs, retiredCorrs, stuOwnerID = nil, nil, ""
+		retiredFigs, retiredCorrs, oldExp, oldExpDet, stuOwnerID = nil, nil, nil, nil, ""
 		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
 		if err != nil {
 			return sqlcgen.QuestionResult{}, err
@@ -193,6 +194,10 @@ func (s *Service) handleRegradeResult(w http.ResponseWriter, r *http.Request) er
 		if err != nil {
 			return sqlcgen.QuestionResult{}, err
 		}
+		// Keep lock order: question_results -> submissions (recompute) -> users -> mistakes
+		if _, oldExp, oldExpDet, err = recomputeSubmissionTx(r.Context(), qtx, sub, nextUpdatedAt(s.now(), sub.UpdatedAt)); err != nil {
+			return sqlcgen.QuestionResult{}, err
+		}
 		if sub.StudentID != nil && *sub.StudentID != "" && *sub.StudentID != liveBatch.OwnerID {
 			stuOwnerID = *sub.StudentID
 		}
@@ -226,12 +231,14 @@ func (s *Service) handleRegradeResult(w http.ResponseWriter, r *http.Request) er
 	}
 
 	relUndo := s.undo.InvalidateResult(origQR.ID)
+	bg := context.Background()
+	s.deleteStorageKeys(bg, oldExp, oldExpDet)
 	owners := []string{b.OwnerID}
 	if stuOwnerID != "" {
 		owners = append(owners, stuOwnerID)
 	}
 	s.cleanupRetiredAssets(
-		context.Background(),
+		bg,
 		append(retiredFigs, relUndo.Figures...),
 		append(retiredCorrs, relUndo.Corrections...),
 		relUndo.Slices,

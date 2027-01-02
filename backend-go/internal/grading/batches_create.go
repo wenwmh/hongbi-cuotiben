@@ -261,6 +261,15 @@ func (s *Service) handleCreateBatch(w http.ResponseWriter, r *http.Request) erro
 			highRes = *meta.HighRes
 		}
 		hasGroundTruth := meta.PaperID != nil || strings.TrimSpace(meta.ReferenceText) != "" || len(refFiles) > 0
+		if meta.PaperID != nil && meta.SolveBeforeGrade == nil && strings.TrimSpace(meta.ReferenceText) == "" && len(refFiles) == 0 {
+			missingTruth, mErr := hasMissingPaperTruthTx(r.Context(), tx, *meta.PaperID)
+			if mErr != nil {
+				return sqlcgen.Batch{}, mErr
+			}
+			if missingTruth {
+				hasGroundTruth = false
+			}
+		}
 		solveBefore := defSBG || !hasGroundTruth
 		if meta.SolveBeforeGrade != nil {
 			solveBefore = *meta.SolveBeforeGrade

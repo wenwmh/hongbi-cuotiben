@@ -73,6 +73,7 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 		skippedRegrading  int
 		targetIDs         []string
 		exampleIDs        []string
+		oldExportKeys     []string
 		retiredFigs       []string
 		retiredCorrs      []string
 	}
@@ -92,6 +93,17 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 		}
 		if err := checkOwner(actor, live.OwnerID); err != nil {
 			return calOutcome{}, err
+		}
+		isOnline, err := isBatchOnlineTx(r.Context(), tx, live.ID)
+		if err != nil {
+			return calOutcome{}, err
+		}
+		if live.Published && !isOnline {
+			return calOutcome{}, errConflict("当前批次已发布成绩，请先撤回成绩发布后再发起同题尺度校准")
+		}
+		var isReturned func(sqlcgen.Submission) bool
+		if isOnline {
+			isReturned = buildReturnedStudentCheckerTx(r.Context(), qtx, live)
 		}
 		lockedSubs, err := qtx.LockSubmissionsByBatchID(r.Context(), live.ID)
 		if err != nil {
@@ -244,7 +256,7 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 				Comment:              safeTruncateCodePoints(row.Comment, 2000),
 			})
 		}
-		skippedOver, skippedRegr := 0, 0
+		skippedOver, skippedRegr, skippedReturned := 0, 0, 0
 		var targets []sqlcgen.QuestionResult
 		for _, row := range matching {
 			if exSet[row.ID] {
@@ -258,12 +270,19 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 				skippedOver++
 				continue
 			}
+			if isOnline && isReturned != nil && isReturned(subByID[row.SubmissionID]) {
+				skippedReturned++
+				continue
+			}
 			targets = append(targets, row)
 		}
 		if len(targets) > 200 {
 			return calOutcome{}, errBadRequest("单次尺度校准最多支持 200 份答卷，请分批处理")
 		}
 		if len(targets) == 0 {
+			if isOnline && skippedReturned > 0 {
+				return calOutcome{}, errConflict("当前题目所有可校准答卷均已发还学生，无法发起同题尺度校准")
+			}
 			return calOutcome{
 				queued: 0, exampleCount: len(chosen), skippedOverridden: skippedOver,
 				skippedRegrading: skippedRegr, targetIDs: []string{}, exampleIDs: exIDs,
@@ -320,6 +339,29 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 			targetIDs = append(targetIDs, savedRow.ID)
 			savedTargets = append(savedTargets, savedRow)
 		}
+		affectedSubIDs := make(map[string]bool, len(savedTargets))
+		for _, savedRow := range savedTargets {
+			affectedSubIDs[savedRow.SubmissionID] = true
+		}
+		subIDList := make([]string, 0, len(affectedSubIDs))
+		for sid := range affectedSubIDs {
+			subIDList = append(subIDList, sid)
+		}
+		sort.Strings(subIDList)
+		var oldExportKeys []string
+		for _, sid := range subIDList {
+			sub := subByID[sid]
+			_, oldExp, oldExpDet, err := recomputeSubmissionTx(r.Context(), qtx, sub, nextUpdatedAt(nowStamp, sub.UpdatedAt))
+			if err != nil {
+				return calOutcome{}, err
+			}
+			if oldExp != nil && *oldExp != "" {
+				oldExportKeys = append(oldExportKeys, *oldExp)
+			}
+			if oldExpDet != nil && *oldExpDet != "" {
+				oldExportKeys = append(oldExportKeys, *oldExpDet)
+			}
+		}
 		var retiredFigs, retiredCorrs []string
 		if err := revokeTeacherAndStudentMistakesForSubResultsTx(
 			r.Context(), tx, qtx, live.OwnerID, lockedSubs, savedTargets,
@@ -333,7 +375,7 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 		return calOutcome{
 			queued: len(targetIDs), exampleCount: len(chosen),
 			skippedOverridden: skippedOver, skippedRegrading: skippedRegr,
-			targetIDs: targetIDs, exampleIDs: exIDs,
+			targetIDs: targetIDs, exampleIDs: exIDs, oldExportKeys: oldExportKeys,
 			retiredFigs: retiredFigs, retiredCorrs: retiredCorrs,
 		}, nil
 	})
@@ -345,8 +387,12 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 		for _, tid := range res.targetIDs {
 			mergeReleased(&rel, s.undo.InvalidateResult(tid))
 		}
+		bg := context.Background()
+		if len(res.oldExportKeys) > 0 {
+			s.deleteUnreferenced(bg, res.oldExportKeys)
+		}
 		s.cleanupRetiredAssets(
-			context.Background(),
+			bg,
 			append(res.retiredFigs, rel.Figures...),
 			append(res.retiredCorrs, rel.Corrections...),
 			rel.Slices,

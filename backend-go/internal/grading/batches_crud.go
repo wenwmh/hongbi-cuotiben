@@ -9,7 +9,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/prompts"
 )
@@ -383,28 +382,12 @@ func (s *Service) handlePublishBatch(w http.ResponseWriter, r *http.Request) err
 		if err != nil {
 			return sqlcgen.Batch{}, err
 		}
-		pub := live.Published
-		if req.Published.Set {
-			pub = req.Published.Value
+		if err := checkOwner(actor, live.OwnerID); err != nil {
+			return sqlcgen.Batch{}, err
 		}
-		if pub && !live.Published {
-			subs, sErr := qtx.ListSubmissionsByBatchID(r.Context(), live.ID)
-			if sErr != nil {
-				return sqlcgen.Batch{}, sErr
-			}
-			if len(subs) > 0 {
-				_, gate, gErr := grader.ReadReportRows(r.Context(), tx, live.ID, live.OwnerID)
-				if gErr != nil {
-					return sqlcgen.Batch{}, gErr
-				}
-				if !gate.CanGenerate {
-					return sqlcgen.Batch{}, errConflict("当前批次仍有待复核、未完成或缺失结果的答卷，请先核清后再发布成绩")
-				}
-			}
-		}
-		show := live.ShowAnswers
-		if req.ShowAnswers.Set {
-			show = req.ShowAnswers.Value
+		pub, show, err := validatePublishBatchTx(r.Context(), tx, qtx, live, req)
+		if err != nil {
+			return sqlcgen.Batch{}, err
 		}
 		saved, err := qtx.UpdateBatch(r.Context(), sqlcgen.UpdateBatchParams{
 			ID: live.ID, Title: live.Title, PaperID: live.PaperID,

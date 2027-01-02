@@ -33,11 +33,12 @@ func TestResultsSliceRegionsPatchUndoRecheckRegradeSplitMergeAndDelete(t *testin
 	if rrSliceHead.Code != http.StatusOK || rrSliceHead.Body.Len() != 0 {
 		t.Fatalf("head slice failed: %d", rrSliceHead.Code)
 	}
-	// Publish batch (no linked assignments -> student allowed)
+	// Publish batch (no linked assignments -> student allowed), then unpublish before teacher edits.
 	_, _ = env.pool.Exec(context.Background(), `UPDATE batches SET published = true, show_answers=true WHERE id = $1`, batchID)
 	if rr := env.doJSON(http.MethodGet, "/api/results/"+res1+"/slice", stuCookie, nil); rr.Code != http.StatusOK {
 		t.Fatalf("published student slice expected 200, got %d", rr.Code)
 	}
+	_, _ = env.pool.Exec(context.Background(), `UPDATE batches SET published = false WHERE id = $1`, batchID)
 
 	// 2. POST /api/results/:resultId/recrop-slice + DELETE /answer-regions/:idx (409 optimistic lock + spatial_regions)
 	if rr := env.doJSON(http.MethodPost, "/api/results/"+res1+"/recrop-slice", cookieA, map[string]any{

@@ -140,6 +140,10 @@ func buildBatchGradesCSV(subs []sqlcgen.Submission, resBySub map[string][]sqlcge
 }
 
 func buildBatchGradesCSVWithHolds(subs []sqlcgen.Submission, resBySub map[string][]sqlcgen.QuestionResult, slots []sqlcgen.PaperItem, held map[string]bool) string {
+	return buildBatchGradesCSVWithState(subs, resBySub, slots, held, nil)
+}
+
+func buildBatchGradesCSVWithState(subs []sqlcgen.Submission, resBySub map[string][]sqlcgen.QuestionResult, slots []sqlcgen.PaperItem, held, anomalySubs map[string]bool) string {
 	order := make(map[string]int32, len(slots))
 	byNo := make(map[string][]string, len(slots))
 	for _, item := range slots {
@@ -260,12 +264,24 @@ func buildBatchGradesCSVWithHolds(subs []sqlcgen.Submission, resBySub map[string
 			}
 			tagParts = append(tagParts, fmt.Sprintf("%s×%d", lbl, p.cnt))
 		}
+		hasUnsettled := sub.NeedsReviewCount > 0 || anomalySubs[sub.ID]
+		if !hasUnsettled && sub.Status == "done" {
+			for _, qr := range resBySub[sub.ID] {
+				if !isSettledGradingResult(qr, held) {
+					hasUnsettled = true
+					break
+				}
+			}
+		}
+		var totalCell any = sub.TotalScore
 		rate := ""
-		if sub.TotalScore != nil && sub.MaxScore != nil && *sub.MaxScore > 0 {
+		if hasUnsettled {
+			totalCell = "待核"
+		} else if sub.TotalScore != nil && sub.MaxScore != nil && *sub.MaxScore > 0 {
 			rate = fmt.Sprintf("%.1f%%", (*sub.TotalScore / *sub.MaxScore)*100)
 		}
 		row := []any{
-			sub.Label, sub.Status, sub.TotalScore, sub.MaxScore, rate,
+			sub.Label, sub.Status, totalCell, sub.MaxScore, rate,
 			sub.NeedsReviewCount, strings.Join(lostNos, "、"), strings.Join(tagParts, "；"),
 		}
 		for _, col := range cols {

@@ -43,7 +43,7 @@ func TestWave3_MistakeStateMachine_RegradeUnpublishDelete_And_MultiModuleSlotsPG
 
 	// --- Part 1 (1210-P0-3): handleCreateResult slot disambiguation & handleCalibrateQuestion 400 without paperQuestionId ---
 	bSlot := env.seedBatch(teacherID, "多模块补录与校准批次", &paperID)
-	mustExec(`UPDATE batches SET class_id = $2, published = true, show_answers = true WHERE id = $1`, bSlot, clsID)
+	mustExec(`UPDATE batches SET class_id = $2, published = false, show_answers = true WHERE id = $1`, bSlot, clsID)
 	sub1 := env.seedSubmission(bSlot, "学生1", "done", 1, &stu1ID)
 	r1M1 := env.seedResult(sub1, "1.", 0, ptrF(0), 4, "wrong", "ok")
 	mustExec(`UPDATE question_results SET paper_item_id=$2, paper_question_id=$2, question_id=$3, teacher_overridden=true WHERE id=$1`, r1M1, piM1, qM1)
@@ -88,15 +88,16 @@ func TestWave3_MistakeStateMachine_RegradeUnpublishDelete_And_MultiModuleSlotsPG
 		VALUES ($1,$2,$3,$4,$5,$6::jsonb,'教师错题M1','模块一第1题','错',now(),now())`,
 		uuid.NewString(), teacherID, r2M1, piM1, qM1, `["`+r2M1+`"]`)
 
-	// Calibrate without paperQuestionId (and without single-slot exampleResultIds) on multi-module "1." MUST return 400!
-	rrCalAmbig := env.doJSON(http.MethodPost, "/api/batches/"+bSlot+"/calibrate-question", cookie, map[string]any{
-		"questionNo": "1.",
+	// Calibrate on published offline batch MUST return 409 Conflict!
+	rrCalPub := env.doJSON(http.MethodPost, "/api/batches/"+bSlot+"/calibrate-question", cookie, map[string]any{
+		"questionNo":      "1.",
+		"paperQuestionId": piM1,
 	})
-	if rrCalAmbig.Code != http.StatusBadRequest || !strings.Contains(rrCalAmbig.Body.String(), "paperQuestionId") {
-		t.Fatalf("expected 400 prompting paperQuestionId on ambiguous multi-module calibrate, got %d %s", rrCalAmbig.Code, rrCalAmbig.Body.String())
+	if rrCalPub.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on published offline calibrate-question, got %d %s", rrCalPub.Code, rrCalPub.Body.String())
 	}
 
-	// --- Part 2 (1210-P1-1): Regrade & Calibrate setting status='regrading' rolls back unsettled teacher & uncorrected student mistakes ---
+	// --- Part 2 (1210-P1-1 / 0423-P1-1): Regrade & Calibrate setting status='regrading' rolls back mistakes, recomputes needs_review_count > 0, and clears export_key ---
 	countMistakesByQ := func(owner, qid string) int {
 		var n int
 		_ = env.pool.QueryRow(ctx, `SELECT count(*) FROM mistakes WHERE owner_id = $1 AND question_id = $2`, owner, qid).Scan(&n)
@@ -105,8 +106,11 @@ func TestWave3_MistakeStateMachine_RegradeUnpublishDelete_And_MultiModuleSlotsPG
 	if countMistakesByQ(stu2ID, qM1) != 1 || countMistakesByQ(stu2ID, qM2) != 1 {
 		t.Fatalf("expected stu2 to have mistakes for qM1 & qM2 after publish")
 	}
+	expRegrade := "exports/" + sub2 + "/regrade.pdf"
+	_ = env.store.Put(ctx, expRegrade, samplePDFBytes)
+	mustExec(`UPDATE submissions SET export_key = $2, needs_review_count = 0 WHERE id = $1`, sub2, expRegrade)
 
-	// Trigger single-question regrade on r2M2 -> sets status='regrading' and immediately withdraws stu2's uncorrected qM2 mistake!
+	// Trigger single-question regrade on r2M2 -> sets status='regrading', recomputes needs_review_count > 0, clears export_key, and withdraws stu2's uncorrected qM2 mistake!
 	rrRegrade := env.doJSON(http.MethodPost, "/api/results/"+r2M2+"/regrade", cookie, map[string]any{})
 	if rrRegrade.Code != http.StatusAccepted {
 		t.Fatalf("regrade r2M2: %d %s", rrRegrade.Code, rrRegrade.Body.String())
@@ -114,8 +118,34 @@ func TestWave3_MistakeStateMachine_RegradeUnpublishDelete_And_MultiModuleSlotsPG
 	if countMistakesByQ(stu2ID, qM2) != 0 {
 		t.Fatalf("expected stu2 uncorrected mistake for qM2 withdrawn while status='regrading', got %d", countMistakesByQ(stu2ID, qM2))
 	}
+	var sub2Rev int
+	var sub2Exp *string
+	_ = env.pool.QueryRow(ctx, `SELECT needs_review_count, export_key FROM submissions WHERE id = $1`, sub2).Scan(&sub2Rev, &sub2Exp)
+	if sub2Rev <= 0 || sub2Exp != nil {
+		t.Fatalf("expected regrade to set needs_review_count>0 and export_key=NULL, got rev=%d exp=%v", sub2Rev, sub2Exp)
+	}
+	if _, err := env.store.Get(ctx, expRegrade, 1024); err == nil {
+		t.Fatalf("expected retired regrade PDF %q deleted from storage", expRegrade)
+	}
 
-	// Trigger slot-scoped calibrate on piM1 (example r1M1, target r2M1) -> withdraws teacher mistake on r2M1 and stu2's uncorrected qM1 mistake!
+	// Unpublish bSlot before slot-scoped calibration (offline published batches reject calibrate).
+	if rr := env.doJSON(http.MethodPatch, "/api/batches/"+bSlot+"/publish", cookie, map[string]any{"published": false}); rr.Code != http.StatusOK {
+		t.Fatalf("unpublish before calibrate: %d %s", rr.Code, rr.Body.String())
+	}
+	// Calibrate without paperQuestionId (and without single-slot exampleResultIds) on multi-module "1." MUST return 400!
+	rrCalAmbig := env.doJSON(http.MethodPost, "/api/batches/"+bSlot+"/calibrate-question", cookie, map[string]any{
+		"questionNo": "1.",
+	})
+	if rrCalAmbig.Code != http.StatusBadRequest || !strings.Contains(rrCalAmbig.Body.String(), "paperQuestionId") {
+		t.Fatalf("expected 400 prompting paperQuestionId on ambiguous multi-module calibrate, got %d %s", rrCalAmbig.Code, rrCalAmbig.Body.String())
+	}
+	// Reset sub2 to settled and attach an export_key + teacher mistake on r2M1 to verify calibrate recomputes & invalidates cache.
+	mustExec(`UPDATE question_results SET status = 'ok' WHERE submission_id = $1`, sub2)
+	expCal := "exports/" + sub2 + "/cal.pdf"
+	_ = env.store.Put(ctx, expCal, samplePDFBytes)
+	mustExec(`UPDATE submissions SET export_key = $2, needs_review_count = 0 WHERE id = $1`, sub2, expCal)
+
+	// Trigger slot-scoped calibrate on piM1 (example r1M1, target r2M1) -> withdraws teacher mistake on r2M1, sets needs_review_count > 0, clears export_key!
 	rrCalOK := env.doJSON(http.MethodPost, "/api/batches/"+bSlot+"/calibrate-question", cookie, map[string]any{
 		"questionNo":      "1.",
 		"paperQuestionId": piM1,
@@ -125,11 +155,20 @@ func TestWave3_MistakeStateMachine_RegradeUnpublishDelete_And_MultiModuleSlotsPG
 	}
 	var teacherR2M1Cnt int
 	_ = env.pool.QueryRow(ctx, `SELECT count(*) FROM mistakes WHERE owner_id = $1 AND question_result_id = $2`, teacherID, r2M1).Scan(&teacherR2M1Cnt)
-	if teacherR2M1Cnt != 0 || countMistakesByQ(stu2ID, qM1) != 0 {
-		t.Fatalf("expected calibrate to roll back teacher (%d) & stu2 (%d) mistakes while regrading", teacherR2M1Cnt, countMistakesByQ(stu2ID, qM1))
+	_ = env.pool.QueryRow(ctx, `SELECT needs_review_count, export_key FROM submissions WHERE id = $1`, sub2).Scan(&sub2Rev, &sub2Exp)
+	if teacherR2M1Cnt != 0 || sub2Rev <= 0 || sub2Exp != nil {
+		t.Fatalf("expected calibrate to roll back teacher (%d), set needs_review_count>0 (%d), and export_key=NULL (%v)", teacherR2M1Cnt, sub2Rev, sub2Exp)
+	}
+	if _, err := env.store.Get(ctx, expCal, 1024); err == nil {
+		t.Fatalf("expected retired calibrate PDF %q deleted from storage", expCal)
 	}
 
 	// --- Part 3 (1210-P1-1): Offline batch unpublish rolls back uncorrected student mistakes, falls back to visible history, and preserves corrected mistakes ---
+	// Re-sync publish on bSlot first (since we unpublished before calibrate)
+	mustExec(`UPDATE question_results SET status = 'ok' WHERE submission_id = $1`, sub2)
+	if rr := env.doJSON(http.MethodPatch, "/api/batches/"+bSlot+"/publish", cookie, map[string]any{"published": true, "showAnswers": false}); rr.Code != http.StatusOK {
+		t.Fatalf("re-sync publish: %d %s", rr.Code, rr.Body.String())
+	}
 	// Give stu1 a correction on qM2, and also a historical published batch bOld for qM1!
 	bOld := env.seedBatch(teacherID, "历史已发布批次", &paperID)
 	mustExec(`UPDATE batches SET class_id = $2, published = true, show_answers = false WHERE id = $1`, bOld, clsID)
@@ -140,12 +179,6 @@ func TestWave3_MistakeStateMachine_RegradeUnpublishDelete_And_MultiModuleSlotsPG
 		stu1ID, qM1, `["`+rOldM1+`","`+r1M1+`"]`)
 	mustExec(`UPDATE mistakes SET corrections = '[{"createdAt":"2027-01-01T01:00:00.000Z","answer":"我的手写订正"}]'::jsonb WHERE owner_id = $1 AND question_id = $2`,
 		stu1ID, qM2)
-
-	// Settle sub2 back to ok so bSlot has 2 students: stu1 (qM1 has old history, qM2 has correction) & stu2 (re-synced uncorrected)
-	mustExec(`UPDATE question_results SET status = 'ok' WHERE submission_id = $1`, sub2)
-	if rr := env.doJSON(http.MethodPatch, "/api/batches/"+bSlot+"/publish", cookie, map[string]any{"published": true, "showAnswers": false}); rr.Code != http.StatusOK {
-		t.Fatalf("re-sync publish: %d %s", rr.Code, rr.Body.String())
-	}
 	if countMistakesByQ(stu2ID, qM1) != 1 {
 		t.Fatal("expected stu2 mistake synced before unpublish")
 	}

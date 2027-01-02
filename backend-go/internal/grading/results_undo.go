@@ -73,6 +73,9 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 		if err != nil {
 			return undoOut{}, errNotFound("记录不存在")
 		}
+		if err := checkOwner(actor, liveBatch.OwnerID); err != nil {
+			return undoOut{}, err
+		}
 		sub, err := qtx.LockSubmissionByID(r.Context(), origQR.SubmissionID)
 		if err != nil {
 			return undoOut{}, errNotFound("记录不存在")
@@ -80,6 +83,13 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 		live, err := qtx.LockQuestionResultByID(r.Context(), origQR.ID)
 		if err != nil {
 			return undoOut{}, errNotFound("记录不存在")
+		}
+		if err := checkResultWriteAllowedTx(
+			r.Context(), tx, qtx, liveBatch, sub.ID,
+			"当前批次已发布成绩，请先撤回发布后再撤销改判",
+			"该答卷已发还给学生，无法撤销改判",
+		); err != nil {
+			return undoOut{}, err
 		}
 		if sub.Status != "done" || live.Status == "regrading" {
 			return undoOut{}, errConflict("本题正在处理中，暂不可撤销")
@@ -314,7 +324,7 @@ func restoreMistakeSourceTx(ctx context.Context, q *sqlcgen.Queries, prev Mistak
 		}
 	}
 	row.PaperQuestionID = paperQID
-	if !visible {
+	if !visible || hasUnverifiedAnalysisWarning(row.AnalysisLatex, nil) {
 		row.AnalysisLatex = ""
 	}
 	return row, nil

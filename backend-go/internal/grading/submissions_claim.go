@@ -188,6 +188,11 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 				if err := validateClaimStudent(ctx, tx, batch, *studentID, sid); err != nil {
 					return live, err
 				}
+				if batch.Published {
+					if err := validatePublishedClaimSubmissionSettledTx(ctx, tx, q, live); err != nil {
+						return live, err
+					}
+				}
 			}
 			next.StudentID = studentID
 		}

@@ -191,7 +191,11 @@ func (s *Service) handleExportBatch(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	csvStr := buildBatchGradesCSVWithHolds(subs, resBySub, slots, heldIDs)
+	anomalySubs, err := listAnomalySubIDs(r.Context(), s.pool, doneSubIDs)
+	if err != nil {
+		return err
+	}
+	csvStr := buildBatchGradesCSVWithState(subs, resBySub, slots, heldIDs, anomalySubs)
 	if format == "csv" {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", contentDispositionAttachment(b.Title+"-成绩.csv", "grades.csv"))

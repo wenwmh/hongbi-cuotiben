@@ -2,7 +2,6 @@ package grading
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -13,9 +12,10 @@ import (
 )
 
 type mergeResultsReq struct {
-	ResultIDs  []string `json:"resultIds"`
-	QuestionNo *string  `json:"questionNo"`
-	MaxScore   *float64 `json:"maxScore"`
+	ResultIDs       []string `json:"resultIds"`
+	QuestionNo      *string  `json:"questionNo"`
+	PaperQuestionID *string  `json:"paperQuestionId"`
+	MaxScore        *float64 `json:"maxScore"`
 }
 
 func (s *Service) handleMergeResults(w http.ResponseWriter, r *http.Request) error {
@@ -48,6 +48,13 @@ func (s *Service) handleMergeResults(w http.ResponseWriter, r *http.Request) err
 		}
 		req.QuestionNo = &tr
 	}
+	if req.PaperQuestionID != nil && strings.TrimSpace(*req.PaperQuestionID) != "" {
+		validSlot, vErr := validateID(strings.TrimSpace(*req.PaperQuestionID))
+		if vErr != nil {
+			return vErr
+		}
+		req.PaperQuestionID = &validSlot
+	}
 	if req.MaxScore != nil && !isValidScore(*req.MaxScore) {
 		return errBadRequest("数据校验失败")
 	}
@@ -78,6 +85,13 @@ func (s *Service) handleMergeResults(w http.ResponseWriter, r *http.Request) err
 			return mergeOut{}, err
 		}
 		if err := checkOwner(actor, liveBatch.OwnerID); err != nil {
+			return mergeOut{}, err
+		}
+		if err := checkResultWriteAllowedTx(
+			r.Context(), tx, qtx, liveBatch, sub.ID,
+			"当前批次已发布成绩，请先撤回发布后再合并题目",
+			"该答卷已发还给学生，无法合并题目",
+		); err != nil {
 			return mergeOut{}, err
 		}
 		if sub.Status != "done" {
@@ -112,32 +126,25 @@ func (s *Service) handleMergeResults(w http.ResponseWriter, r *http.Request) err
 		if req.QuestionNo != nil && *req.QuestionNo != "" {
 			targetNo = *req.QuestionNo
 		}
-		normNo := normalizeQuestionNo(targetNo)
-		for _, row := range all {
-			if !uniqueIDs[row.ID] && normalizeQuestionNo(row.QuestionNo) == normNo {
-				return mergeOut{}, errBadRequest(fmt.Sprintf("合并后的题号「%s」与现有题目冲突", targetNo))
+		var pqs []sqlcgen.ListPaperQuestionsByPaperIDRow
+		if liveBatch.PaperID != nil {
+			if rows, pErr := qtx.ListPaperQuestionsByPaperID(r.Context(), *liveBatch.PaperID); pErr == nil {
+				pqs = rows
 			}
 		}
-
+		matchedQ, err := resolveMergeTargetSlot(picked, all, uniqueIDs, targetNo, req.PaperQuestionID, pqs)
+		if err != nil {
+			return mergeOut{}, err
+		}
 		md, err := computeMergedResultData(picked, int(sub.PageCount), req.MaxScore)
 		if err != nil {
 			return mergeOut{}, err
 		}
-
-		var matchedQ *sourceQuestionInfo
 		var linkedItemID *string
-		if liveBatch.PaperID != nil {
-			if pqs, pErr := qtx.ListPaperQuestionsByPaperID(r.Context(), *liveBatch.PaperID); pErr == nil {
-				for _, pq := range pqs {
-					if normalizeQuestionNo(pq.No) == normNo {
-						matchedQ = fromListPaperQuestionRow(pq)
-						if it, iErr := qtx.GetPaperItemByID(r.Context(), pq.ID); iErr == nil {
-							iid := it.ID
-							linkedItemID = &iid
-						}
-						break
-					}
-				}
+		if matchedQ != nil {
+			if it, iErr := qtx.GetPaperItemByID(r.Context(), matchedQ.ID); iErr == nil {
+				iid := it.ID
+				linkedItemID = &iid
 			}
 		}
 
@@ -232,7 +239,7 @@ func (s *Service) handleMergeResults(w http.ResponseWriter, r *http.Request) err
 			}); err != nil {
 				return mergeOut{}, err
 			}
-			if err := removeStudentMistakesForResultTx(r.Context(), qtx, sub, liveBatch.OwnerID, rr, s.now(), &retiredFigs, &retiredCorrs); err != nil {
+			if err := removeStudentMistakesForResultTx(r.Context(), qtx, sub, liveBatch.OwnerID, rr, liveBatch.Published && liveBatch.ShowAnswers, s.now(), &retiredFigs, &retiredCorrs); err != nil {
 				return mergeOut{}, err
 			}
 			if err := qtx.DeleteSpatialRegionsByTargetID(r.Context(), rr.ID); err != nil {

@@ -10,6 +10,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) error {
@@ -125,6 +126,25 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return patchOut{}, err
 		}
+		nextQuestionNo := live.QuestionNo
+		if req.QuestionNo != nil && *req.QuestionNo != live.QuestionNo {
+			if err := validatePatchQuestionNoTx(r.Context(), qtx, liveBatch, sub.ID, live, *req.QuestionNo); err != nil {
+				return patchOut{}, err
+			}
+			nextQuestionNo = *req.QuestionNo
+		}
+		if qno.IsPlaceholderQuestionNo(nextQuestionNo) && comp.nextStatus == "ok" {
+			return patchOut{}, errConflict("题号尚未识别，请先修正为具体题号后再确认核清")
+		}
+		if comp.nextStatus != "ok" || comp.nextScore == nil || comp.nextVerdict == "review" {
+			if err := checkResultWriteAllowedTx(
+				r.Context(), tx, qtx, liveBatch, sub.ID,
+				"当前批次已发布成绩，如需将题目退回待核请先撤回发布",
+				"该答卷已发还给学生，不允许将题目退回待核",
+			); err != nil {
+				return patchOut{}, err
+			}
+		}
 
 		nextPage, nextPages, nextAnchorY := int(live.Page), parseIntSlice(live.Pages), live.AnchorY
 		if req.Pages != nil {
@@ -162,6 +182,7 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 
 		ts := nextUpdatedAt(s.now(), live.UpdatedAt)
 		nextRow := live
+		nextRow.QuestionNo = nextQuestionNo
 		nextRow.Page = int32(nextPage)
 		nextRow.Pages = mustJSON(nextPages)
 		nextRow.AnchorY = nextAnchorY

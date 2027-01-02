@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -40,46 +39,9 @@ func (s *Service) handleCreateResult(w http.ResponseWriter, r *http.Request) err
 	if err := s.bridge.DecodeStrictJSON(w, r, 0, &req); err != nil {
 		return err
 	}
-	req.QuestionNo = strings.TrimSpace(req.QuestionNo)
-	if req.QuestionNo == "" || len([]rune(req.QuestionNo)) > 64 || !noNul(req.QuestionNo) {
-		return errBadRequest("数据校验失败")
-	}
-	targetSlotID := ""
-	if req.PaperQuestionID != nil && strings.TrimSpace(*req.PaperQuestionID) != "" {
-		validSlot, vErr := validateID(strings.TrimSpace(*req.PaperQuestionID))
-		if vErr != nil {
-			return vErr
-		}
-		targetSlotID = validSlot
-	}
-	pageNum := 1
-	if req.Page != nil {
-		pageNum = *req.Page
-	}
-	if pageNum < 1 || pageNum > 200 {
-		return errBadRequest("数据校验失败")
-	}
-	if req.AnchorY != nil && (*req.AnchorY < 0 || *req.AnchorY > 1000) {
-		return errBadRequest("数据校验失败")
-	}
-	maxScore := 5.0
-	if req.MaxScore != nil {
-		maxScore = *req.MaxScore
-	}
-	if !isValidScore(maxScore) {
-		return errBadRequest("数据校验失败")
-	}
-	if req.Score != nil && !isValidScore(*req.Score) {
-		return errBadRequest("数据校验失败")
-	}
-	if req.Verdict != nil && !allowedVerdicts[*req.Verdict] {
-		return errBadRequest("数据校验失败")
-	}
-	if req.StudentAnswerLatex != nil && (!noNul(*req.StudentAnswerLatex) || len([]rune(*req.StudentAnswerLatex)) > 100000) {
-		return errBadRequest("数据校验失败")
-	}
-	if req.Comment != nil && (!noNul(*req.Comment) || len([]rune(*req.Comment)) > 100000) {
-		return errBadRequest("数据校验失败")
+	targetSlotID, pageNum, maxScore, err := validateCreateResultReq(&req)
+	if err != nil {
+		return err
 	}
 
 	_, b, err := s.readSub(r.Context(), actor, sid)
@@ -113,6 +75,13 @@ func (s *Service) handleCreateResult(w http.ResponseWriter, r *http.Request) err
 			return createOut{}, err
 		}
 		if err := checkOwner(actor, liveBatch.OwnerID); err != nil {
+			return createOut{}, err
+		}
+		if err := checkResultWriteAllowedTx(
+			r.Context(), tx, qtx, liveBatch, sub.ID,
+			"当前批次已发布成绩，请先撤回发布后再补录题目",
+			"该答卷已发还给学生，无法补录题目",
+		); err != nil {
 			return createOut{}, err
 		}
 		if sub.Status != "done" {
@@ -346,6 +315,13 @@ func (s *Service) handleDeleteResult(w http.ResponseWriter, r *http.Request) err
 		if err := checkOwner(actor, liveBatch.OwnerID); err != nil {
 			return delOut{}, err
 		}
+		if err := checkResultWriteAllowedTx(
+			r.Context(), tx, qtx, liveBatch, sub.ID,
+			"当前批次已发布成绩，请先撤回发布后再删除题目",
+			"该答卷已发还给学生，无法删除题目",
+		); err != nil {
+			return delOut{}, err
+		}
 		var live *sqlcgen.QuestionResult
 		var remaining []sqlcgen.QuestionResult
 		for i := range all {
@@ -389,7 +365,7 @@ func (s *Service) handleDeleteResult(w http.ResponseWriter, r *http.Request) err
 		}); err != nil {
 			return delOut{}, err
 		}
-		if err := removeStudentMistakesForResultTx(r.Context(), qtx, sub, liveBatch.OwnerID, resolved[0], s.now(), &retiredFigs, &retiredCorrs); err != nil {
+		if err := removeStudentMistakesForResultTx(r.Context(), qtx, sub, liveBatch.OwnerID, resolved[0], liveBatch.Published && liveBatch.ShowAnswers, s.now(), &retiredFigs, &retiredCorrs); err != nil {
 			return delOut{}, err
 		}
 		if err := qtx.DeleteSpatialRegionsByTargetID(r.Context(), live.ID); err != nil {

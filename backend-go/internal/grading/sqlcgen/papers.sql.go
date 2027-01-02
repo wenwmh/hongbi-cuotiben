@@ -101,7 +101,7 @@ SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
-  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.answer_latex, q.analysis_latex, q.answer_source, q.pool_status,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
@@ -129,6 +129,7 @@ type GetPaperQuestionByIDRow struct {
 	AnswerLatex       string
 	AnalysisLatex     string
 	AnswerSource      string
+	PoolStatus        string
 	FigureKind        string
 	DiagramSpec       []byte
 	FigureSvg         *string
@@ -165,6 +166,7 @@ func (q *Queries) GetPaperQuestionByID(ctx context.Context, id string) (GetPaper
 		&i.AnswerLatex,
 		&i.AnalysisLatex,
 		&i.AnswerSource,
+		&i.PoolStatus,
 		&i.FigureKind,
 		&i.DiagramSpec,
 		&i.FigureSvg,
@@ -642,7 +644,7 @@ SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
-  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.answer_latex, q.analysis_latex, q.answer_source, q.pool_status,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
@@ -671,6 +673,7 @@ type ListPaperQuestionsByPaperIDRow struct {
 	AnswerLatex       string
 	AnalysisLatex     string
 	AnswerSource      string
+	PoolStatus        string
 	FigureKind        string
 	DiagramSpec       []byte
 	FigureSvg         *string
@@ -713,6 +716,7 @@ func (q *Queries) ListPaperQuestionsByPaperID(ctx context.Context, paperID strin
 			&i.AnswerLatex,
 			&i.AnalysisLatex,
 			&i.AnswerSource,
+			&i.PoolStatus,
 			&i.FigureKind,
 			&i.DiagramSpec,
 			&i.FigureSvg,
@@ -743,7 +747,7 @@ SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
-  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.answer_latex, q.analysis_latex, q.answer_source, q.pool_status,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
@@ -772,6 +776,7 @@ type ListPaperQuestionsByPaperIDsRow struct {
 	AnswerLatex       string
 	AnalysisLatex     string
 	AnswerSource      string
+	PoolStatus        string
 	FigureKind        string
 	DiagramSpec       []byte
 	FigureSvg         *string
@@ -814,6 +819,7 @@ func (q *Queries) ListPaperQuestionsByPaperIDs(ctx context.Context, dollar_1 []s
 			&i.AnswerLatex,
 			&i.AnalysisLatex,
 			&i.AnswerSource,
+			&i.PoolStatus,
 			&i.FigureKind,
 			&i.DiagramSpec,
 			&i.FigureSvg,

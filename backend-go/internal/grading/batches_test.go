@@ -60,13 +60,20 @@ func TestBatchesCRUDIdempotencyIsolationLinkStatsAndDeleteGuards(t *testing.T) {
 		t.Fatalf("admin GET batch expected 200, got %d", rr.Code)
 	}
 
-	// 3. PATCH /api/batches/:id & /publish
+	// 3. PATCH /api/batches/:id & /publish (empty batch rejected with 409)
 	rrPatch := env.doJSON(http.MethodPatch, "/api/batches/"+batchID, cookieA, map[string]any{
 		"title": "期中数学批改(更新)", "highRes": true, "recheckMode": "smart",
 	})
 	if rrPatch.Code != http.StatusOK {
 		t.Fatalf("patch batch: %d %s", rrPatch.Code, rrPatch.Body.String())
 	}
+	if rrEmptyPub := env.doJSON(http.MethodPatch, "/api/batches/"+batchID+"/publish", cookieA, map[string]any{
+		"published": true, "showAnswers": true,
+	}); rrEmptyPub.Code != http.StatusConflict {
+		t.Fatalf("expected 409 publishing empty batch, got %d %s", rrEmptyPub.Code, rrEmptyPub.Body.String())
+	}
+	subID := env.seedSubmission(batchID, "张三", "done", 1, nil)
+	resID := env.seedResult(subID, "1", 0, ptrF(6), 10, "partial", "ok")
 	rrPub := env.doJSON(http.MethodPatch, "/api/batches/"+batchID+"/publish", cookieA, map[string]any{
 		"published": true, "showAnswers": true,
 	})
@@ -110,9 +117,6 @@ func TestBatchesCRUDIdempotencyIsolationLinkStatsAndDeleteGuards(t *testing.T) {
 		 VALUES ($1, $2, $1, $3, 0, '1', 10, now(), now())`,
 		qid, paperID, teacherA,
 	)
-	subID := env.seedSubmission(batchID, "张三", "done", 1, nil)
-	resID := env.seedResult(subID, "1", 0, ptrF(6), 10, "partial", "ok")
-
 	rrLinkBlocked := env.doJSON(http.MethodPost, "/api/batches/"+batchID+"/link-paper", cookieA, map[string]any{"paperId": paperID})
 	if rrLinkBlocked.Code != http.StatusConflict {
 		t.Fatalf("expected 409 link-paper on published batch, got %d %s", rrLinkBlocked.Code, rrLinkBlocked.Body.String())

@@ -1,6 +1,7 @@
 package grading
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -26,7 +27,9 @@ func (s *Service) handleRecheckIncomplete(w http.ResponseWriter, r *http.Request
 		return err
 	}
 	charged := false
+	var oldExp, oldExpDet *string
 	ids, err := withTransientRetry(ctx, func() ([]string, error) {
+		oldExp, oldExpDet = nil, nil
 		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
 			return nil, err
@@ -102,6 +105,9 @@ func (s *Service) handleRecheckIncomplete(w http.ResponseWriter, r *http.Request
 				return nil, err
 			}
 		}
+		if _, oldExp, oldExpDet, err = recomputeSubmissionTx(ctx, q, sub, nextUpdatedAt(s.now(), sub.UpdatedAt)); err != nil {
+			return nil, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
@@ -110,9 +116,11 @@ func (s *Service) handleRecheckIncomplete(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
+	bg := context.Background()
+	s.deleteStorageKeys(bg, oldExp, oldExpDet)
 	for _, rid := range ids {
 		retired := s.undo.InvalidateResult(rid)
-		s.cleanupRetiredAssets(ctx, retired.Figures, retired.Corrections, retired.Slices, []string{b.OwnerID})
+		s.cleanupRetiredAssets(bg, retired.Figures, retired.Corrections, retired.Slices, []string{b.OwnerID})
 	}
 	s.bridge.WriteJSON(w, http.StatusAccepted, map[string]int{"queued": len(ids)})
 	return nil

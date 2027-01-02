@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) error {
@@ -157,6 +158,9 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		nextRow, audit, err := req.applyReview(r.Context(), qtx, liveBatch, live, slot, rc, prevAudit, choice, ts, hasErrorTag, errorTagVal)
 		if err != nil {
 			return rcOut{}, err
+		}
+		if qno.IsPlaceholderQuestionNo(nextRow.QuestionNo) && nextRow.Status == "ok" {
+			return rcOut{}, errConflict("题号尚未识别，请先修正为具体题号后再确认核清")
 		}
 		hasTeacherReg := false
 		for _, reg := range parseAnswerRegions(live.AnswerRegions) {

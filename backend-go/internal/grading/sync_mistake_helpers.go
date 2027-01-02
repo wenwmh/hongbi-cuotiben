@@ -65,7 +65,7 @@ func fromPaperQuestionRow(pq sqlcgen.GetPaperQuestionByIDRow) *sourceQuestionInf
 		qc := pq.QuestionID
 		qidPtr = &qc
 	}
-	suppress := isUnverifiedAIQuestion("", pq.AnswerSource)
+	suppress := isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) || hasUnverifiedAnalysisWarning(pq.AnalysisLatex, pq.Parts)
 	ana := pq.AnalysisLatex
 	if suppress {
 		ana = ""
@@ -94,7 +94,7 @@ func fromListPaperQuestionRow(pq sqlcgen.ListPaperQuestionsByPaperIDRow) *source
 		qc := pq.QuestionID
 		qidPtr = &qc
 	}
-	suppress := isUnverifiedAIQuestion("", pq.AnswerSource)
+	suppress := isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) || hasUnverifiedAnalysisWarning(pq.AnalysisLatex, pq.Parts)
 	ana := pq.AnalysisLatex
 	if suppress {
 		ana = ""
@@ -119,7 +119,7 @@ func fromListPaperQuestionRow(pq sqlcgen.ListPaperQuestionsByPaperIDRow) *source
 
 func fromQuestionRow(q sqlcgen.GetQuestionByIDRow) *sourceQuestionInfo {
 	qid := q.ID
-	suppress := isUnverifiedAIQuestion(q.PoolStatus, q.AnswerSource)
+	suppress := isUnverifiedAIQuestion(q.PoolStatus, q.AnswerSource) || hasUnverifiedAnalysisWarning(q.AnalysisLatex, q.Parts)
 	ana := q.AnalysisLatex
 	if suppress {
 		ana = ""
@@ -333,7 +333,7 @@ func resolveMistakeSourceTx(
 	matched := matchingSlotInfo(qid, cand)
 	var pool *sourceQuestionInfo
 	if matched != nil && matched.QuestionID != nil && *matched.QuestionID != "" {
-		if pq, gErr := q.GetQuestionByID(ctx, *matched.QuestionID); gErr == nil && isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) {
+		if pq, gErr := q.GetQuestionByID(ctx, *matched.QuestionID); gErr == nil && (isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) || hasUnverifiedAnalysisWarning(pq.AnalysisLatex, pq.Parts)) {
 			cp := *matched
 			cp.AnalysisLatex = ""
 			cp.SuppressAIAnalysis = true

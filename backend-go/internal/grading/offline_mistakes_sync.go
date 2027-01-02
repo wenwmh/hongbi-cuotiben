@@ -328,11 +328,13 @@ func (s *Service) syncOfflineClaimStudentChangeTx(
 			cleared := qr
 			cleared.Verdict = "correct"
 			if _, err := syncMistakeTx(ctx, q, syncMistakeOpts{
-				OwnerID:        oldStudentID,
-				Result:         cleared,
-				Now:            stamp,
-				RetiredFigures: retiredFigs,
-				RetiredCorrs:   retiredCorrs,
+				OwnerID:          oldStudentID,
+				Result:           cleared,
+				HideAnalysis:     !batch.Published || !batch.ShowAnswers,
+				BatchShowAnswers: batch.Published && batch.ShowAnswers,
+				Now:              stamp,
+				RetiredFigures:   retiredFigs,
+				RetiredCorrs:     retiredCorrs,
 			}); err != nil {
 				return err
 			}

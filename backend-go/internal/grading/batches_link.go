@@ -72,19 +72,12 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 		if err := checkOwner(actor, live.OwnerID); err != nil {
 			return linkRes{}, err
 		}
-		if live.Published {
-			return linkRes{}, errConflict("当前批次已发布成绩，请先撤回成绩发布后再切换关联试卷")
-		}
-		var hasReturned bool
-		if err := tx.QueryRow(r.Context(), `SELECT EXISTS (
-			SELECT 1 FROM assignments a
-			JOIN assignment_submissions asub ON asub.assignment_id = a.id
-			WHERE a.batch_id = $1 AND asub.state = 'returned'
-		)`, live.ID).Scan(&hasReturned); err != nil {
+		if err := checkBatchNotPublishedOrReturnedTx(
+			r.Context(), tx, live,
+			"当前批次已发布成绩，请先撤回成绩发布后再切换关联试卷",
+			"在线作业已有已发还答卷，无法整批切换关联试卷",
+		); err != nil {
 			return linkRes{}, err
-		}
-		if hasReturned {
-			return linkRes{}, errConflict("在线作业已有已发还答卷，无法整批切换关联试卷")
 		}
 		var oldPaperID *string
 		paperIDs := []string{paperID}
@@ -124,19 +117,9 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 		if err != nil {
 			return linkRes{}, err
 		}
-		pqByNo := make(map[string]*sourceQuestionInfo, len(pqs))
-		for _, pq := range pqs {
-			pqByNo[normalizeQuestionNo(pq.No)] = fromListPaperQuestionRow(pq)
-		}
 		items, err := qtx.ListPaperItemsByPaperID(r.Context(), paperID)
 		if err != nil {
 			return linkRes{}, err
-		}
-		itemByID := make(map[string]sqlcgen.PaperItem, len(items))
-		itemByNo := make(map[string]sqlcgen.PaperItem, len(items))
-		for _, it := range items {
-			itemByID[it.ID] = it
-			itemByNo[normalizeQuestionNo(it.No)] = it
 		}
 
 		lockedSubs, err := qtx.LockSubmissionsByBatchID(r.Context(), live.ID)
@@ -174,21 +157,15 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 			}
 			subRet := isReturned(ls)
 			subRows := rowsBySub[ls.ID]
+			slotMatches := assignLinkPaperSlots(subRows, pqs, items)
 			for _, row := range subRows {
-				normNo := normalizeQuestionNo(row.QuestionNo)
-				q := pqByNo[normNo]
-				var linkedItem *sqlcgen.PaperItem
-				if q != nil {
-					if it, ok := itemByID[q.ID]; ok {
-						linkedItem = &it
-					}
-				}
-				if linkedItem == nil {
-					if it, ok := itemByNo[normNo]; ok {
-						linkedItem = &it
-					}
-				}
+				sm := slotMatches[row.ID]
+				q := sm.pq
+				linkedItem := sm.item
 				nextRow := row
+				if sm.alignedNo != nil && *sm.alignedNo != "" {
+					nextRow.QuestionNo = *sm.alignedNo
+				}
 				if q != nil {
 					qid := q.ID
 					nextRow.PaperQuestionID = &qid
@@ -254,9 +231,10 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 					}
 					if _, err := syncMistakeTx(r.Context(), qtx, syncMistakeOpts{
 						OwnerID: *ls.StudentID, Result: savedRow, Slot: q,
-						HideAnalysis:   !live.Published || !live.ShowAnswers,
-						Now:            stamp,
-						RetiredFigures: &retiredFigs, RetiredCorrs: &retiredCorrs,
+						HideAnalysis:     !live.Published || !live.ShowAnswers,
+						BatchShowAnswers: live.Published && live.ShowAnswers,
+						Now:              stamp,
+						RetiredFigures:   &retiredFigs, RetiredCorrs: &retiredCorrs,
 					}); err != nil {
 						return linkRes{}, err
 					}

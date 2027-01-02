@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 type batchStatSample struct {
@@ -19,6 +20,7 @@ type batchStatSample struct {
 	MaxScore           float64         `json:"maxScore"`
 	Verdict            string          `json:"verdict"`
 	Status             string          `json:"status"`
+	Settled            bool            `json:"settled"`
 	TeacherOverridden  bool            `json:"teacherOverridden"`
 	UpdatedAt          string          `json:"updatedAt"`
 	StudentAnswerLatex string          `json:"studentAnswerLatex"`
@@ -72,7 +74,10 @@ func missedQuestion(verdict string, score, maxScore float64) bool {
 }
 
 func settledResult(qr sqlcgen.QuestionResult) bool {
-	if qr.Status != "ok" || qr.Score == nil || qr.Verdict == "review" || qr.Verdict == "" {
+	if qr.Status != "ok" || qr.Score == nil || qno.IsPlaceholderQuestionNo(qr.QuestionNo) {
+		return false
+	}
+	if qr.Verdict != "correct" && qr.Verdict != "partial" && qr.Verdict != "wrong" && qr.Verdict != "blank" {
 		return false
 	}
 	if isNullJSON(qr.Recheck) {
@@ -127,6 +132,7 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 		subIDs = append(subIDs, sub.ID)
 	}
 	var allResults []sqlcgen.QuestionResult
+	heldIDs, anomalySubs := make(map[string]bool), make(map[string]bool)
 	if len(subIDs) > 0 {
 		raw, err := s.q.ListQuestionResultsBySubmissionIDs(r.Context(), subIDs)
 		if err != nil {
@@ -134,6 +140,12 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 		}
 		allResults, err = withHistoricalIDsTx(r.Context(), s.q, raw)
 		if err != nil {
+			return err
+		}
+		if heldIDs, err = s.listHeldResultIDs(r.Context(), subIDs); err != nil {
+			return err
+		}
+		if anomalySubs, err = listAnomalySubIDs(r.Context(), s.pool, subIDs); err != nil {
 			return err
 		}
 	}
@@ -200,7 +212,8 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 				rowsMap[key] = v
 			}
 			v.count++
-			settled := settledResult(qr)
+			settled := settledResultWithHold(qr, heldIDs)
+			sampleSettled := sub.Status == "done" && !anomalySubs[sub.ID] && settled
 			if settled {
 				student := "submission:" + sub.ID
 				if sub.StudentID != nil {
@@ -261,6 +274,7 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 				MaxScore:           qr.MaxScore,
 				Verdict:            qr.Verdict,
 				Status:             qr.Status,
+				Settled:            sampleSettled,
 				TeacherOverridden:  qr.TeacherOverridden,
 				UpdatedAt:          formatTime(qr.UpdatedAt),
 				StudentAnswerLatex: qr.StudentAnswerLatex,

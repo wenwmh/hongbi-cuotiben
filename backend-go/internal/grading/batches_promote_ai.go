@@ -33,6 +33,13 @@ func (s *Service) promoteExtractWithAiTx(
 		if err != nil {
 			return nil, errConflict("批次不存在")
 		}
+		if err := checkBatchNotPublishedOrReturnedTx(
+			ctx, tx, liveBatch,
+			"当前批次已发布成绩，请先撤回成绩发布后再固化试卷",
+			"在线作业已有已发还答卷，无法固化替换试卷",
+		); err != nil {
+			return nil, err
+		}
 		oldDraftID := liveBatch.PaperID
 		oldAutoDraftIncompleteQIDs := make(map[string]bool)
 		oldAutoDraftPqIDs := make(map[string]bool)

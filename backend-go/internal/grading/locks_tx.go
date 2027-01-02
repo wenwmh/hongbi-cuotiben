@@ -78,6 +78,7 @@ func syncReturnedStudentMistakeTx(
 		Slot:             slot,
 		CroppedFigureKey: cropKey,
 		HideAnalysis:     !batch.Published || !batch.ShowAnswers,
+		BatchShowAnswers: batch.Published && batch.ShowAnswers,
 		Now:              nowTime,
 		RetiredFigures:   retiredFigures,
 		RetiredCorrs:     retiredCorrs,
@@ -132,6 +133,7 @@ func removeStudentMistakesForResultTx(
 	sub sqlcgen.Submission,
 	batchOwnerID string,
 	row sqlcgen.QuestionResult,
+	showAnswers bool,
 	nowTime time.Time,
 	retiredFigures, retiredCorrs *[]string,
 ) error {
@@ -141,11 +143,13 @@ func removeStudentMistakesForResultTx(
 	cleared := row
 	cleared.Verdict = "correct"
 	_, err := syncMistakeTx(ctx, q, syncMistakeOpts{
-		OwnerID:        *sub.StudentID,
-		Result:         cleared,
-		Now:            nowTime,
-		RetiredFigures: retiredFigures,
-		RetiredCorrs:   retiredCorrs,
+		OwnerID:          *sub.StudentID,
+		Result:           cleared,
+		HideAnalysis:     !showAnswers,
+		BatchShowAnswers: showAnswers,
+		Now:              nowTime,
+		RetiredFigures:   retiredFigures,
+		RetiredCorrs:     retiredCorrs,
 	})
 	return err
 }

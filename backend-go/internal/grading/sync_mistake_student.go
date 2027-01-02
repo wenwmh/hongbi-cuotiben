@@ -142,6 +142,9 @@ func syncStudentMistakeLockedTx(
 			}
 		}
 	}
+	if hasUnverifiedAnalysisWarning(analysis, nil) {
+		analysis = ""
+	}
 	figKey, figMode, figSvg := resolveMistakeFigure(orig, prev, opts.CroppedFigureKey, opts.RetiredFigures)
 	var kps []string
 	if orig != nil {
@@ -191,8 +194,13 @@ func handleStudentCorrectMistakeTx(
 	for _, target := range locked {
 		hist := extractMistakeHistory(&target)
 		contains := false
+		linkedAll := make([]string, 0, len(hist)+1)
+		if target.QuestionResultID != nil && *target.QuestionResultID != "" {
+			linkedAll = append(linkedAll, *target.QuestionResultID)
+		}
 		rem := make([]string, 0, len(hist))
 		for _, rid := range hist {
+			linkedAll = append(linkedAll, rid)
 			if rid == res.ID {
 				contains = true
 			} else {
@@ -223,6 +231,23 @@ func handleStudentCorrectMistakeTx(
 			}
 		}
 		if len(aliveHist) == 0 {
+			if hasStudentCorrectionsJSON(target.Corrections) {
+				if !opts.BatchShowAnswers || !allResultsShowAnswersTx(ctx, q, opts.OwnerID, linkedAll) {
+					target.AnalysisLatex = ""
+					target.Corrections = scrubCorrectionsAIReviewJSON(target.Corrections)
+				} else if hasUnverifiedAnalysisWarning(target.AnalysisLatex, nil) {
+					target.AnalysisLatex = ""
+				}
+				target.QuestionResultID = nil
+				target.PaperQuestionID = nil
+				target.HistoryResultIds = []byte("[]")
+				target.AttemptCount = 1
+				target.UpdatedAt = opts.Now
+				if _, err := upsertMistakeRowTx(ctx, q, target, false, ""); err != nil {
+					return err
+				}
+				continue
+			}
 			if target.FigureImageKey != nil && opts.RetiredFigures != nil {
 				*opts.RetiredFigures = append(*opts.RetiredFigures, *target.FigureImageKey)
 			}
@@ -272,6 +297,9 @@ func handleStudentCorrectMistakeTx(
 					}
 				}
 			}
+		}
+		if hasUnverifiedAnalysisWarning(fbAnalysis, nil) {
+			fbAnalysis = ""
 		}
 		fbID := fbQR.ID
 		base.QuestionResultID = &fbID

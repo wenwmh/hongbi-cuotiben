@@ -333,6 +333,9 @@ func revokeStudentMistakesForResultsTx(
 				}
 			}
 		}
+		if hasUnverifiedAnalysisWarning(fbAnalysis, nil) {
+			fbAnalysis = ""
+		}
 		fbID := fbQR.ID
 		base.QuestionResultID = &fbID
 		base.PaperQuestionID = fbPQID

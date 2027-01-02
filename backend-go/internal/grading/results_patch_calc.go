@@ -7,6 +7,7 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -17,6 +18,7 @@ type stepScoreUpdateReq struct {
 }
 
 type resultPatchReq struct {
+	QuestionNo        *string                    `json:"questionNo"`
 	PartStepUpdate    *partStepUpdate            `json:"partStepUpdate"`
 	Score             *float64                   `json:"score"`
 	Verdict           *string                    `json:"verdict"`
@@ -57,10 +59,17 @@ func validateResultPatchReq(req *resultPatchReq) (hasErrorTag bool, errorTagVal 
 			return false, nil, errBadRequest("请选择小问和采分点，按 0.5 分提交并携带当前版本")
 		}
 	}
-	hasMut := req.PartStepUpdate != nil || req.Score != nil || req.Verdict != nil || req.Comment != nil || req.Status != nil ||
+	hasMut := req.QuestionNo != nil || req.PartStepUpdate != nil || req.Score != nil || req.Verdict != nil || req.Comment != nil || req.Status != nil ||
 		req.StepScores != nil || req.StepScoreUpdate != nil || req.PartResults != nil || hasErrorTag || req.Pages != nil || req.StudentSteps != nil
 	if !hasMut {
 		return false, nil, errBadRequest("请提供至少一项需要修改的字段")
+	}
+	if req.QuestionNo != nil {
+		tr := strings.TrimSpace(*req.QuestionNo)
+		if tr == "" || len([]rune(tr)) > 64 || !noNul(tr) || qno.IsPlaceholderQuestionNo(tr) {
+			return false, nil, errBadRequest("请填写具体有效的题号")
+		}
+		*req.QuestionNo = tr
 	}
 	if req.Score != nil && !isValidScore(*req.Score) {
 		return false, nil, errBadRequest("数据校验失败")

@@ -16,6 +16,7 @@ import (
 
 type splitResultPartReq struct {
 	QuestionNo         string   `json:"questionNo"`
+	PaperQuestionID    *string  `json:"paperQuestionId"`
 	MaxScore           float64  `json:"maxScore"`
 	Score              *float64 `json:"score"`
 	Verdict            *string  `json:"verdict"`
@@ -51,6 +52,13 @@ func (s *Service) handleSplitResult(w http.ResponseWriter, r *http.Request) erro
 		p.QuestionNo = strings.TrimSpace(p.QuestionNo)
 		if p.QuestionNo == "" || len([]rune(p.QuestionNo)) > 64 || !noNul(p.QuestionNo) || !isValidScore(p.MaxScore) {
 			return errBadRequest("数据校验失败")
+		}
+		if p.PaperQuestionID != nil && strings.TrimSpace(*p.PaperQuestionID) != "" {
+			validSlot, vErr := validateID(strings.TrimSpace(*p.PaperQuestionID))
+			if vErr != nil {
+				return vErr
+			}
+			p.PaperQuestionID = &validSlot
 		}
 		if p.Score != nil && !isValidScore(*p.Score) {
 			return errBadRequest("数据校验失败")
@@ -113,13 +121,18 @@ func (s *Service) handleSplitResult(w http.ResponseWriter, r *http.Request) erro
 		if err := checkOwner(actor, liveBatch.OwnerID); err != nil {
 			return splitOut{}, err
 		}
+		if err := checkResultWriteAllowedTx(
+			r.Context(), tx, qtx, liveBatch, sub.ID,
+			"当前批次已发布成绩，请先撤回发布后再拆分题目",
+			"该答卷已发还给学生，无法拆分题目",
+		); err != nil {
+			return splitOut{}, err
+		}
 		idx := -1
-		otherNos := make(map[string]bool, len(all))
 		for i, row := range all {
 			if row.ID == target.ID {
 				idx = i
-			} else {
-				otherNos[normalizeQuestionNo(row.QuestionNo)] = true
+				break
 			}
 		}
 		if idx < 0 {
@@ -130,21 +143,17 @@ func (s *Service) handleSplitResult(w http.ResponseWriter, r *http.Request) erro
 			return splitOut{}, errConflict("本题正在处理中，暂不可拆分")
 		}
 
-		pqByNo := make(map[string]*sourceQuestionInfo)
+		var pqs []sqlcgen.ListPaperQuestionsByPaperIDRow
 		if liveBatch.PaperID != nil {
-			if pqs, pErr := qtx.ListPaperQuestionsByPaperID(r.Context(), *liveBatch.PaperID); pErr == nil {
-				for _, pq := range pqs {
-					pqByNo[normalizeQuestionNo(pq.No)] = fromListPaperQuestionRow(pq)
-				}
+			if rows, pErr := qtx.ListPaperQuestionsByPaperID(r.Context(), *liveBatch.PaperID); pErr == nil {
+				pqs = rows
 			}
 		}
-		seen := make(map[string]bool, len(req.Parts))
+		assignedSlots, err := resolveSplitPartSlots(live, all, req.Parts, pqs)
+		if err != nil {
+			return splitOut{}, err
+		}
 		for _, p := range req.Parts {
-			nk := normalizeQuestionNo(p.QuestionNo)
-			if otherNos[nk] || seen[nk] {
-				return splitOut{}, errBadRequest(fmt.Sprintf("拆出题号「%s」与现有题号重复", p.QuestionNo))
-			}
-			seen[nk] = true
 			if p.Score != nil && *p.Score > p.MaxScore {
 				return splitOut{}, errBadRequest(fmt.Sprintf("题号「%s」得分不得大于满分", p.QuestionNo))
 			}
@@ -183,7 +192,7 @@ func (s *Service) handleSplitResult(w http.ResponseWriter, r *http.Request) erro
 
 		for i, part := range req.Parts {
 			isFirst := i == 0
-			matchedQ := pqByNo[normalizeQuestionNo(part.QuestionNo)]
+			matchedQ := assignedSlots[i]
 			// Zero alone cannot settle a new mastery part or an unlocated omission.
 			if part.Verdict == nil && (part.MaxScore == 0 || sourceUnlocated && part.Score == nil) {
 				review := "review"

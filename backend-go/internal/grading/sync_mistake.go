@@ -20,6 +20,7 @@ type syncMistakeOpts struct {
 	Slot             *sourceQuestionInfo
 	CroppedFigureKey *string
 	HideAnalysis     bool
+	BatchShowAnswers bool
 	Now              time.Time
 	RetiredFigures   *[]string
 	RetiredCorrs     *[]string
@@ -192,6 +193,9 @@ func syncTeacherMistakeLockedTx(
 		} else if prev != nil && prev.AnalysisLatex != "" {
 			analysis = prev.AnalysisLatex
 		}
+	}
+	if hasUnverifiedAnalysisWarning(analysis, nil) {
+		analysis = ""
 	}
 	figKey, figMode, figSvg := resolveMistakeFigure(orig, prev, opts.CroppedFigureKey, opts.RetiredFigures)
 	var kps []string

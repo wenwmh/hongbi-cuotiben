@@ -8,6 +8,7 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 func shouldAutoLocalEmbedTx(ctx context.Context, q *sqlcgen.Queries, ownerID string) bool {
@@ -104,12 +105,17 @@ func recomputeSubmissionTx(
 	}
 	var total, maxTotal float64
 	var reviewCnt int32
+	placeholderIDs := make([]string, 0)
 	for _, r := range rows {
 		if r.Score != nil {
 			total += *r.Score
 		}
 		maxTotal += r.MaxScore
-		if r.Status != "ok" || r.Score == nil || r.Verdict == "review" || isPendingRecheckJSON(r.Recheck) {
+		isPlaceholder := qno.IsPlaceholderQuestionNo(r.QuestionNo)
+		if isPlaceholder {
+			placeholderIDs = append(placeholderIDs, r.ID)
+		}
+		if r.Status != "ok" || r.Score == nil || r.Verdict == "review" || isPendingRecheckJSON(r.Recheck) || isPlaceholder {
 			reviewCnt++
 		}
 	}
@@ -120,12 +126,12 @@ func recomputeSubmissionTx(
 				coalesce((
 					SELECT count(*)::int FROM question_results r
 					WHERE r.submission_id = $1
-					  AND (r.status <> 'ok' OR r.score IS NULL OR r.verdict NOT IN ('correct','wrong','partial','blank') OR r.review_hold IS NOT NULL OR r.recheck->>'status' = 'pending')
+					  AND (r.status <> 'ok' OR r.score IS NULL OR r.verdict NOT IN ('correct','wrong','partial','blank') OR r.review_hold IS NOT NULL OR r.recheck->>'status' = 'pending' OR r.id = ANY($2::text[]))
 				), 0)
 				+ coalesce((
 					SELECT CASE WHEN jsonb_typeof(s.grading_anomalies) = 'array' THEN jsonb_array_length(s.grading_anomalies) ELSE 0 END
 					FROM submissions s WHERE s.id = $1
-				), 0)`, sub.ID).Scan(&dbReviewCnt); qErr == nil {
+				), 0)`, sub.ID, placeholderIDs).Scan(&dbReviewCnt); qErr == nil {
 			reviewCnt = dbReviewCnt
 		}
 	}
