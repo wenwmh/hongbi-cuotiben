@@ -8,10 +8,10 @@ import { requestJson } from '@/lib/api';
 import { claimSubmission } from '@/lib/internalGradingApi';
 import { formatPercent } from '@/lib/format';
 import {
-  ANOMALY_CONFLICT_MESSAGE,
   ANOMALY_VERSION_MISSING_MESSAGE,
   isAnomalyConflictError,
   refreshBatchAnomalies,
+  resolveAnomalyConflictMessage,
 } from '../batches/anomalyDismiss';
 
 interface Gate {
@@ -68,9 +68,10 @@ export function ReportBlockers({ gate, batchId }: { gate: Gate; batchId: string 
       toast.success('已核销越界/重号异常告警');
     } catch (err) {
       if (isAnomalyConflictError(err)) {
+        const message = resolveAnomalyConflictMessage(err);
         await refreshBatchAnomalies(queryClient, batchId, submissionId);
-        setConflictNotice(ANOMALY_CONFLICT_MESSAGE);
-        toast.error(ANOMALY_CONFLICT_MESSAGE);
+        setConflictNotice(message);
+        toast.error(message);
       } else {
         toast.error((err as Error)?.message || '解除异常告警失败');
       }

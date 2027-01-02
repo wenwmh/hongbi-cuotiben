@@ -7,10 +7,10 @@ import type { Submission } from '@hongbi/schema';
 import { Button } from '@/components/ui/primitives';
 import { claimSubmission } from '@/lib/internalGradingApi';
 import {
-  ANOMALY_CONFLICT_MESSAGE,
   ANOMALY_VERSION_MISSING_MESSAGE,
   isAnomalyConflictError,
   refreshBatchAnomalies,
+  resolveAnomalyConflictMessage,
 } from '../anomalyDismiss';
 
 export function BatchAnomaliesBanner({
@@ -48,9 +48,10 @@ export function BatchAnomaliesBanner({
       toast.success('已核销该答卷越界/重号异常告警');
     } catch (err) {
       if (isAnomalyConflictError(err)) {
+        const message = resolveAnomalyConflictMessage(err);
         await refreshBatchAnomalies(queryClient, batchId, sub.id);
-        setConflictNotice(ANOMALY_CONFLICT_MESSAGE);
-        toast.error(ANOMALY_CONFLICT_MESSAGE);
+        setConflictNotice(message);
+        toast.error(message);
       } else {
         toast.error((err as Error)?.message || '解除异常告警失败');
       }

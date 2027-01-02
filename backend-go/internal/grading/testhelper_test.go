@@ -60,6 +60,11 @@ type testEnv struct {
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	h := testpg.Open(t)
+	return newTestEnvWithPool(t, h.Pool)
+}
+
+func newTestEnvWithPool(t *testing.T, pool *pgxpool.Pool) *testEnv {
+	t.Helper()
 	dataDir := t.TempDir()
 	workDir := t.TempDir()
 	store, err := storage.NewLocalFS(dataDir)
@@ -141,7 +146,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 	srv, err := httpx.NewServer(httpx.ServerDeps{
 		Config:  cfg,
-		Pool:    h.Pool,
+		Pool:    pool,
 		Box:     box,
 		Storage: store,
 		PyTools: pyCli,
@@ -153,7 +158,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		httpx.CloseM3BHubs(srv)
 		httpx.CloseM2CHubs(srv)
 	})
-	return &testEnv{t: t, pool: h.Pool, store: store, workDir: workDir, srv: srv, pySrv: pySrv, pyState: pyState}
+	return &testEnv{t: t, pool: pool, store: store, workDir: workDir, srv: srv, pySrv: pySrv, pyState: pyState}
 }
 
 func (e *testEnv) createUserSession(username, role string) (userID string, cookie *http.Cookie) {

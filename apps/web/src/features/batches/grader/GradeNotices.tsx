@@ -8,9 +8,9 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { claimSubmission } from '@/lib/internalGradingApi';
 import { invalidateBatchAndAssignmentCaches } from '../../review/gradeCache';
 import {
-  ANOMALY_CONFLICT_MESSAGE,
   ANOMALY_VERSION_MISSING_MESSAGE,
   isAnomalyConflictError,
+  resolveAnomalyConflictMessage,
 } from '../anomalyDismiss';
 import { type GradeNarrowPane } from './gradeRoute';
 import type { GradeWorkspaceModel } from '../SubmissionGradePage';
@@ -22,50 +22,81 @@ export function GradeNotices({ model }: { model: GradeWorkspaceModel }) {
   const { batchQuery, batch, isCurrentSubmission, results, subQuery } = model.data;
   const { safePage } = model.selection;
   const { submission } = model;
-  const [dismissingAnomalies, setDismissingAnomalies] = useState(false);
-  const [conflictState, setConflictState] = useState<{ subId: string; message: string } | null>(null);
-  const dismissingRef = useRef(false);
-  const anomalies = submission.gradingAnomalies ?? [];
-  const conflictMessage = conflictState?.subId === submission.id ? conflictState.message : null;
+  const [dismissingSubIds, setDismissingSubIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [conflictBySubId, setConflictBySubId] = useState<Record<string, string>>({});
+  const inFlightSubIdsRef = useRef<Set<string>>(new Set());
+  const currentSubIdRef = useRef(submission.id);
+  currentSubIdRef.current = submission.id;
 
-  const refreshSubmissionAndBatch = async () => {
-    invalidateBatchAndAssignmentCaches(queryClient, submission.batchId);
-    void queryClient.invalidateQueries({ queryKey: ['batch', submission.batchId, 'report'] });
-    await Promise.allSettled([subQuery.refetch(), batchQuery.refetch()]);
+  const anomalies = submission.gradingAnomalies ?? [];
+  const dismissingAnomalies = dismissingSubIds.has(submission.id);
+  const conflictMessage = conflictBySubId[submission.id] ?? null;
+
+  const setSubConflict = (targetSubId: string, message: string | null) => {
+    setConflictBySubId((prev) => {
+      if (message === null) {
+        if (!(targetSubId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetSubId];
+        return next;
+      }
+      return { ...prev, [targetSubId]: message };
+    });
+  };
+
+  const refreshTargetCaches = async (targetBatchId: string, targetSubId: string) => {
+    invalidateBatchAndAssignmentCaches(queryClient, targetBatchId);
+    void queryClient.invalidateQueries({ queryKey: ['submission', targetSubId] });
+    void queryClient.invalidateQueries({ queryKey: ['batch', targetBatchId, 'report'] });
+    const tasks: Array<Promise<unknown>> = [batchQuery.refetch()];
+    if (currentSubIdRef.current === targetSubId) {
+      tasks.push(subQuery.refetch());
+    }
+    await Promise.allSettled(tasks);
   };
 
   const handleDismissAnomalies = async () => {
-    if (!isCurrentSubmission || dismissingRef.current) return;
-    dismissingRef.current = true;
-    setDismissingAnomalies(true);
-    setConflictState(null);
+    const targetSubId = submission.id;
+    const targetBatchId = submission.batchId;
+    if (!isCurrentSubmission || inFlightSubIdsRef.current.has(targetSubId)) return;
+    inFlightSubIdsRef.current.add(targetSubId);
+    setDismissingSubIds((prev) => {
+      const next = new Set(prev);
+      next.add(targetSubId);
+      return next;
+    });
+    setSubConflict(targetSubId, null);
     const expectedVersion = submission.gradingAnomaliesVersion?.trim();
     try {
       if (!expectedVersion) {
-        await refreshSubmissionAndBatch();
-        setConflictState({ subId: submission.id, message: ANOMALY_VERSION_MISSING_MESSAGE });
+        await refreshTargetCaches(targetBatchId, targetSubId);
+        setSubConflict(targetSubId, ANOMALY_VERSION_MISSING_MESSAGE);
         toast.error(ANOMALY_VERSION_MISSING_MESSAGE);
         return;
       }
-      await claimSubmission(submission.id, {
+      await claimSubmission(targetSubId, {
         dismissAnomalies: true,
         expectedAnomaliesVersion: expectedVersion,
       });
-      await subQuery.refetch();
-      invalidateBatchAndAssignmentCaches(queryClient, submission.batchId);
-      void queryClient.invalidateQueries({ queryKey: ['batch', submission.batchId, 'report'] });
+      await refreshTargetCaches(targetBatchId, targetSubId);
       toast.success('已确认核对原卷并解除异常阻塞');
     } catch (err) {
       if (isAnomalyConflictError(err)) {
-        await refreshSubmissionAndBatch();
-        setConflictState({ subId: submission.id, message: ANOMALY_CONFLICT_MESSAGE });
-        toast.error(ANOMALY_CONFLICT_MESSAGE);
+        const message = resolveAnomalyConflictMessage(err);
+        await refreshTargetCaches(targetBatchId, targetSubId);
+        setSubConflict(targetSubId, message);
+        toast.error(message);
       } else {
         toast.error((err as Error)?.message || '解除异常告警失败');
       }
     } finally {
-      dismissingRef.current = false;
-      setDismissingAnomalies(false);
+      inFlightSubIdsRef.current.delete(targetSubId);
+      setDismissingSubIds((prev) => {
+        if (!prev.has(targetSubId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetSubId);
+        return next;
+      });
     }
   };
 

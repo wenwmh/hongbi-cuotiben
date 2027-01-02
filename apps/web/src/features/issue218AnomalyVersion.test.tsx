@@ -308,4 +308,161 @@ describe('Issue #218: version-bound anomaly dismissal & 409 refresh without auto
       expect(toastOk).toHaveBeenCalled();
     });
   });
+
+  // @regression HB-REG-ISSUE-218-ANOMALY-VER
+  it('GradeNotices: isolates in-flight loading and conflict notice across submission switch and invalidates original targetSubId', async () => {
+    let rejectSubA!: (err: Error) => void;
+    const claimSpy = vi.spyOn(internalGradingApi, 'claimSubmission').mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectSubA = reject;
+        }),
+    );
+    const toastErr = vi.spyOn(toast, 'error').mockImplementation(() => '');
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+    const subRefetchA = vi.fn().mockResolvedValue({});
+    const subRefetchB = vi.fn().mockResolvedValue({});
+    const batchRefetch = vi.fn().mockResolvedValue({});
+
+    const subA = makeSubmission({ id: 'sub-A', label: '甲同学', gradingAnomaliesVersion: 'ver-A' });
+    const subB = makeSubmission({
+      id: 'sub-B',
+      label: '乙同学',
+      answerSheetWarning: '检出越界题号 88（乙卷）',
+      gradingAnomalies: [{ kind: 'unknown_question_no', questionNo: '88', detail: '乙卷越界' }],
+      gradingAnomaliesVersion: 'ver-B',
+    });
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <GradeNotices model={makeGradeModel(qc, subA, subRefetchA, batchRefetch)} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // Trigger dismiss on sub-A (stays in-flight).
+    fireEvent.click(screen.getByRole('button', { name: /已核对原卷，确认忽略异常/ }));
+    expect(claimSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /已核对原卷，确认忽略异常/ })).toBeDisabled();
+
+    // Switch to sub-B while sub-A is still in-flight -> sub-B must NOT inherit loading or conflict state!
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <GradeNotices model={makeGradeModel(qc, subB, subRefetchB, batchRefetch)} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole('button', { name: /已核对原卷，确认忽略异常/ })).not.toBeDisabled();
+    expect(screen.queryByText(/请重新核对原卷后再确认/)).not.toBeInTheDocument();
+
+    // Now sub-A rejects with stale 409 -> MUST invalidate original targetSubId ('sub-A'), must NOT show conflict on sub-B, and must NOT refetch sub-B's subQuery.
+    rejectSubA(new ApiError(409, '该答卷的题号异常已更新或已被处理，请刷新后重新核对'));
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['submission', 'sub-A'] });
+      expect(batchRefetch).toHaveBeenCalledTimes(1);
+      expect(toastErr).toHaveBeenCalled();
+    });
+    expect(subRefetchB).not.toHaveBeenCalled();
+    expect(screen.queryByText(/请重新核对原卷后再确认/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /已核对原卷，确认忽略异常/ })).not.toBeDisabled();
+
+    // Switching back to sub-A shows sub-A's conflict notice cleanly and its button is unlocked.
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <GradeNotices model={makeGradeModel(qc, subA, subRefetchA, batchRefetch)} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText(/请重新核对原卷后再确认/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /已核对原卷，确认忽略异常/ })).not.toBeDisabled();
+  });
+
+  // @regression HB-REG-ISSUE-218-ANOMALY-VER
+  it('preserves real backend error message for non-version 409 (e.g. grading in progress / terminal guard) without auto-replay', async () => {
+    const backendMsg = '答卷尚未完成批改，暂不能确认忽略异常';
+    const toastErr = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const claimSpy = vi
+      .spyOn(internalGradingApi, 'claimSubmission')
+      .mockRejectedValueOnce(new ApiError(409, backendMsg))
+      .mockRejectedValueOnce(new ApiError(409, '当前批次已发布成绩，请先撤回发布后再操作'))
+      .mockRejectedValueOnce(new ApiError(409, backendMsg));
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const refetchSpy = vi.spyOn(qc, 'refetchQueries').mockResolvedValue(undefined);
+    const subRefetch = vi.fn().mockResolvedValue({});
+    const batchRefetch = vi.fn().mockResolvedValue({});
+
+    // 1. GradeNotices
+    const { unmount: unmountGrade } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <GradeNotices model={makeGradeModel(qc, makeSubmission(), subRefetch, batchRefetch)} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /已核对原卷，确认忽略异常/ }));
+    await waitFor(() => {
+      expect(screen.getByText(backendMsg)).toBeInTheDocument();
+      expect(toastErr).toHaveBeenCalledWith(backendMsg);
+      expect(subRefetch).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByText(/已自动刷新最新异常列表/)).not.toBeInTheDocument();
+    expect(claimSpy).toHaveBeenCalledTimes(1);
+    unmountGrade();
+
+    // 2. BatchAnomaliesBanner
+    const terminalMsg = '当前批次已发布成绩，请先撤回发布后再操作';
+    const { unmount: unmountBanner } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <BatchAnomaliesBanner batchId="batch-218" submissions={[makeSubmission()]} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /已核对原卷，忽略异常/ }));
+    await waitFor(() => {
+      expect(screen.getByText(terminalMsg)).toBeInTheDocument();
+      expect(toastErr).toHaveBeenCalledWith(terminalMsg);
+      expect(refetchSpy).toHaveBeenCalledWith({ queryKey: ['batch', 'batch-218'] });
+    });
+    expect(screen.queryByText(/已自动刷新最新异常列表/)).not.toBeInTheDocument();
+    expect(claimSpy).toHaveBeenCalledTimes(2);
+    unmountBanner();
+
+    // 3. ReportBlockers
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ReportBlockers
+            batchId="batch-218"
+            gate={{
+              canGenerate: false,
+              blockers: [
+                {
+                  submissionId: 'sub-218',
+                  label: '王同学',
+                  questionNo: '',
+                  reviewState: 'anomaly_pending',
+                  reason: '存在越界或重复题号异常待核实',
+                  gradingAnomaliesVersion: 'ver-a',
+                },
+              ],
+            }}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /已核对原卷，忽略异常/ }));
+    await waitFor(() => {
+      expect(screen.getByText(backendMsg)).toBeInTheDocument();
+      expect(toastErr).toHaveBeenCalledWith(backendMsg);
+    });
+    expect(screen.queryByText(/已自动刷新最新异常列表/)).not.toBeInTheDocument();
+    expect(claimSpy).toHaveBeenCalledTimes(3);
+  });
 });

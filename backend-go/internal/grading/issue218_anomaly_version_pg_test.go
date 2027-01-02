@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 )
 
 type anomalySubViewResp struct {
@@ -257,5 +262,147 @@ func TestIssue218_AnomalyVersionStaleConfirm409_AB_ABA_ComboAndCompatPG(t *testi
 	}
 	if rr := env.doJSON(http.MethodPatch, "/api/batches/"+batchID+"/publish", cookie, map[string]any{"published": true}); rr.Code != http.StatusOK {
 		t.Fatalf("publish after valid dismissal: expected 200, got %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+// @regression HB-REG-ISSUE-218-ANOMALY-VER
+func TestIssue218_Migration0036LegacyBackfillAndHTTPDismissPG(t *testing.T) {
+	baseURL := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if baseURL == "" {
+		if os.Getenv("REQUIRE_PG_TESTS") == "1" {
+			t.Fatal("TEST_DATABASE_URL is required when REQUIRE_PG_TESTS=1")
+		}
+		t.Skip("TEST_DATABASE_URL is not set; skipping PG16 upgrade test")
+	}
+
+	ctx := context.Background()
+	dbName := "hongbi_u0036_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	adminConn, err := pgx.Connect(ctx, baseURL)
+	if err != nil {
+		t.Fatalf("connect admin db: %v", err)
+	}
+	quoted := `"` + strings.ReplaceAll(dbName, `"`, `""`) + `"`
+	if _, err := adminConn.Exec(ctx, "CREATE DATABASE "+quoted); err != nil {
+		_ = adminConn.Close(ctx)
+		t.Fatalf("create test db: %v", err)
+	}
+	_ = adminConn.Close(ctx)
+
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	u.Path = "/" + dbName
+	pool, err := db.NewPool(ctx, db.PoolConfig{
+		DatabaseURL:        u.String(),
+		MaxConns:           4,
+		MinConns:           1,
+		StatementTimeoutMs: 15000,
+		LockTimeoutMs:      5000,
+		IdleInTxTimeoutMs:  10000,
+	})
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	t.Cleanup(func() {
+		pool.Close()
+		dropCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if conn, cerr := pgx.Connect(dropCtx, baseURL); cerr == nil {
+			_, _ = conn.Exec(dropCtx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1 AND pid <> pg_backend_pid()`, dbName)
+			_, _ = conn.Exec(dropCtx, "DROP DATABASE IF EXISTS "+quoted)
+			_ = conn.Close(dropCtx)
+		}
+	})
+
+	// 1. Migrate only up to 0035, then seed legacy rows (1 with active anomalies + 1 normal NULL + 1 empty array).
+	if _, err := db.RunMigrationsUpTo(ctx, pool, "0035_wave5_remediation"); err != nil {
+		t.Fatalf("migrate up to 0035: %v", err)
+	}
+
+	env := newTestEnvWithPool(t, pool)
+	teacherID, cookie := env.createUserSession("t_mig0036_http", "teacher")
+	paperID, qID, piID := seedWave3FormalPaper(t, env, teacherID, "1", 5)
+	batchID := env.seedBatch(teacherID, "0036存量升级批次", &paperID)
+	subAnom := env.seedSubmission(batchID, "存量异常卷", "done", 1, nil)
+	subNull := env.seedSubmission(batchID, "存量正常卷", "done", 1, nil)
+	subEmpty := env.seedSubmission(batchID, "存量空异常卷", "done", 1, nil)
+	for _, sid := range []string{subAnom, subNull, subEmpty} {
+		rid := env.seedResult(sid, "1", 0, ptrF(5), 5, "correct", "ok")
+		if _, err := pool.Exec(ctx, `UPDATE question_results SET paper_item_id=$2, paper_question_id=$2, question_id=$3 WHERE id=$1`, rid, piID, qID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE submissions SET grading_anomalies='[{"kind":"unknown_question_no","questionNo":"99","detail":"存量越界"}]'::jsonb, answer_sheet_warning='存量越界', needs_review_count=1 WHERE id=$1`, subAnom); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE submissions SET grading_anomalies=NULL, needs_review_count=0 WHERE id=$1`, subNull); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE submissions SET grading_anomalies='[]'::jsonb, needs_review_count=0 WHERE id=$1`, subEmpty); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Apply migration 0036 on live legacy data.
+	applied, err := db.RunMigrations(ctx, pool)
+	if err != nil {
+		t.Fatalf("apply 0036 migration: %v", err)
+	}
+	if len(applied) != 1 || applied[0] != "0036_grading_anomalies_version" {
+		t.Fatalf("expected 0036_grading_anomalies_version applied, got %v", applied)
+	}
+
+	// 3. Verify lossless backfill on subAnom and NULL versions on subNull & subEmpty.
+	var backfilledVer *string
+	if err := pool.QueryRow(ctx, `SELECT grading_anomalies_version FROM submissions WHERE id=$1`, subAnom).Scan(&backfilledVer); err != nil {
+		t.Fatal(err)
+	}
+	if backfilledVer == nil || *backfilledVer == "" {
+		t.Fatalf("expected non-empty backfilled version for subAnom")
+	}
+	if _, err := uuid.Parse(*backfilledVer); err != nil {
+		t.Fatalf("expected valid UUID backfilled version, got %q: %v", *backfilledVer, err)
+	}
+	for _, id := range []string{subNull, subEmpty} {
+		var ver *string
+		if err := pool.QueryRow(ctx, `SELECT grading_anomalies_version FROM submissions WHERE id=$1`, id).Scan(&ver); err != nil {
+			t.Fatal(err)
+		}
+		if ver != nil {
+			t.Fatalf("expected NULL version on normal legacy submission %s, got %q", id, *ver)
+		}
+	}
+
+	// 4. Real HTTP verification: GET exposes backfilled version; wrong version -> 409; backfilled version -> 200 & unblocks report!
+	rrGet := env.doJSON(http.MethodGet, "/api/submissions/"+subAnom, cookie, nil)
+	if rrGet.Code != http.StatusOK {
+		t.Fatalf("GET subAnom: %d %s", rrGet.Code, rrGet.Body.String())
+	}
+	var view anomalySubViewResp
+	if err := json.Unmarshal(rrGet.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.GradingAnomaliesVersion != *backfilledVer || len(view.GradingAnomalies) != 1 {
+		t.Fatalf("GET subAnom version mismatch: got %+v want %q", view, *backfilledVer)
+	}
+
+	if rrWrong := env.doJSON(http.MethodPatch, "/api/submissions/"+subAnom, cookie, map[string]any{
+		"dismissAnomalies":         true,
+		"expectedAnomaliesVersion": uuid.NewString(),
+	}); rrWrong.Code != http.StatusConflict {
+		t.Fatalf("wrong version on 0036-backfilled row MUST return 409, got %d %s", rrWrong.Code, rrWrong.Body.String())
+	}
+	if rrBlocked := env.doJSON(http.MethodGet, "/api/batches/"+batchID+"/report", cookie, nil); rrBlocked.Code != http.StatusConflict {
+		t.Fatalf("report must stay 409 before valid dismissal, got %d", rrBlocked.Code)
+	}
+
+	if rrOK := env.doJSON(http.MethodPatch, "/api/submissions/"+subAnom, cookie, map[string]any{
+		"dismissAnomalies":         true,
+		"expectedAnomaliesVersion": *backfilledVer,
+	}); rrOK.Code != http.StatusOK {
+		t.Fatalf("valid dismissal with 0036-backfilled version expected 200, got %d %s", rrOK.Code, rrOK.Body.String())
+	}
+	if rrReport := env.doJSON(http.MethodGet, "/api/batches/"+batchID+"/report", cookie, nil); rrReport.Code != http.StatusOK {
+		t.Fatalf("report after dismissing backfilled anomaly expected 200, got %d %s", rrReport.Code, rrReport.Body.String())
 	}
 }
