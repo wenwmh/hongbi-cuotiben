@@ -151,7 +151,7 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 						"description": "待实测真伪的几何命题或学生另解引理（如 check_similar_tri(A,G,D, C,E,D)）",
 					},
 				},
-				"required": []string{"construction_code", "sample_params", "invariants"},
+				"required": []string{"question_no", "construction_code", "sample_params", "invariants"},
 			},
 		},
 	}

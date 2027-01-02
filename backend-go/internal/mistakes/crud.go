@@ -310,7 +310,7 @@ func (s *Service) editMistakeTx(ctx context.Context, actor Actor, mid string, re
 		if origPQ != nil {
 			stem = origPQ.StemLatex
 			if req.AnalysisLatex == nil {
-				if isUnverifiedAIQuestion(origPQ.PoolStatus, origPQ.AnswerSource) {
+				if isUnverifiedAIQuestion(origPQ.PoolStatus, origPQ.AnswerSource) || hasUnresolvedAnalysisWarning(origPQ.AnalysisLatex, origPQ.Parts) {
 					ana = ""
 				} else {
 					ana = origPQ.AnalysisLatex

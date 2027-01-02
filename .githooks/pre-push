@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Git pre-push hook enforcing AGENTS.md collaboration safety + full Shift-Left CI & contract gates.
+remote_name="${1:-origin}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "${local_ref:-}" ] && continue
+  if [ "$local_sha" = "$ZERO_SHA" ]; then
+    continue
+  fi
+
+  # Real-time remote target branch check required by AGENTS.md:
+  # Refuse to push if remote state cannot be fetched or if remote has commits not in local_sha.
+  if [ -n "${remote_ref:-}" ]; then
+    branch_name="${remote_ref#refs/heads/}"
+    if ! ls_out="$(git ls-remote --heads "$remote_name" "$remote_ref" 2>/dev/null)"; then
+      echo "ERROR [AGENTS.md]: Unable to confirm real-time remote status for $remote_name/$branch_name. Aborting push." >&2
+      exit 1
+    fi
+    live_remote_sha="$(printf '%s\n' "$ls_out" | awk '{print $1}' | head -n1)"
+    if [ -n "$live_remote_sha" ] && [ "$live_remote_sha" != "$ZERO_SHA" ]; then
+      git fetch --quiet "$remote_name" "$branch_name" || {
+        echo "ERROR [AGENTS.md]: Failed to fetch live $remote_name/$branch_name. Aborting push." >&2
+        exit 1
+      }
+      if ! git merge-base --is-ancestor "$live_remote_sha" "$local_sha"; then
+        echo "ERROR [AGENTS.md]: Remote $remote_name/$branch_name ($live_remote_sha) contains new commits not in $local_sha." >&2
+        echo "Stop pushing and inform the user immediately (never auto-merge, overwrite, or force-push)." >&2
+        exit 1
+      fi
+    fi
+  fi
+done
+
+if [ "${HONGBI_SHIFT_LEFT_FAST:-0}" = "1" ]; then
+  exec bash "$ROOT_DIR/scripts/shift-left.sh" --fast
+fi
+
+exec bash "$ROOT_DIR/scripts/shift-left.sh" --full

@@ -270,12 +270,44 @@ func (s *MathWitnessSession) HasValidReceiptForQuestion(questionNo string) bool 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	qs := s.byQuestion[normQ]
-	return qs != nil && qs.hasValidReceipt && !s.isQuestionPropFalsifiedLocked(normQ)
+	if s.isQuestionPropFalsifiedLocked(normQ) {
+		return false
+	}
+	if qs := s.byQuestion[normQ]; qs != nil && qs.hasValidReceipt {
+		return true
+	}
+	for k, qs := range s.byQuestion {
+		if qs != nil && qs.hasValidReceipt && isSubQuestionWitnessKey(k, normQ) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSubQuestionWitnessKey(childKey, parentKey string) bool {
 	return strings.HasPrefix(childKey, parentKey+"(") || strings.HasPrefix(childKey, parentKey+".")
+}
+
+func parentWitnessKey(key string) string {
+	if idx := strings.IndexByte(key, '('); idx > 0 {
+		return key[:idx]
+	}
+	if idx := strings.IndexByte(key, '.'); idx > 0 {
+		return key[:idx]
+	}
+	return ""
+}
+
+func (s *MathWitnessSession) hasCleanScopedReceiptLocked(normQ string) bool {
+	if qs := s.byQuestion[normQ]; qs != nil && qs.hasValidReceipt && !qs.propositionFalsified {
+		return true
+	}
+	for k, qs := range s.byQuestion {
+		if qs != nil && qs.hasValidReceipt && !qs.propositionFalsified && isSubQuestionWitnessKey(k, normQ) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *MathWitnessSession) isQuestionPropFalsifiedLocked(normQ string) bool {
@@ -290,8 +322,15 @@ func (s *MathWitnessSession) isQuestionPropFalsifiedLocked(normQ string) bool {
 			return true
 		}
 	}
-	if len(s.byQuestion) == 0 {
-		return s.unscopedPropFalsified
+	if pKey := parentWitnessKey(normQ); pKey != "" {
+		if pqs := s.byQuestion[pKey]; pqs != nil && pqs.propositionFalsified {
+			return true
+		}
+	}
+	if s.unscopedPropFalsified {
+		if s.expectedQuestionCount == 1 || !s.hasCleanScopedReceiptLocked(normQ) {
+			return true
+		}
 	}
 	return false
 }

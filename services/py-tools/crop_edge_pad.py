@@ -58,7 +58,7 @@ def expand_crop_rect_for_edge_ink(
     max_steps: int = 3,
 ) -> tuple[int, int, int, int]:
     left, top, right, bottom = rect
-    pw, ph = page_img.width, page_img.height
+    ph = page_img.height
     if right - left < 16 or bottom - top < 16:
         return rect
 

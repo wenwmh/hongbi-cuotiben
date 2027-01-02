@@ -29,6 +29,7 @@ var (
 	reUpperSegPair   = regexp.MustCompile(`\b([A-Z]{2})\b`)
 	reMultiBlankStem = regexp.MustCompile(`(?:_{3,}|\\underline\{[^}]*\})`)
 	reMultiBlankAns  = regexp.MustCompile(`[;；\n]|(?:^|[^0-9]),(?:[^0-9]|$)`)
+	reOpenEndedStd   = regexp.MustCompile(`略|开放|不唯一|合理即可|见解[析答]`)
 )
 
 func stripNegatedConcernClauses(text string) string {
@@ -59,8 +60,21 @@ func isAtomicBinaryObjective(std *StandardItem) bool {
 	return false
 }
 
+func allMultiRootBranchesSimpleNumbers(val string) bool {
+	parts := strings.Split(val, "|or|")
+	if len(parts) < 2 {
+		return false
+	}
+	for _, p := range parts {
+		if _, ok := parseSimpleNumber(p); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func hasAnswerContradictionOnCorrect(studentRaw string, std *StandardItem) bool {
-	if std == nil || strings.TrimSpace(std.AnswerLatex) == "" || ambiguousFill.MatchString(std.AnswerLatex) {
+	if std == nil || strings.TrimSpace(std.AnswerLatex) == "" || reOpenEndedStd.MatchString(std.AnswerLatex) {
 		return false
 	}
 	trimmedStu := strings.TrimSpace(studentRaw)
@@ -73,6 +87,9 @@ func hasAnswerContradictionOnCorrect(studentRaw string, std *StandardItem) bool 
 	stu := parseCanonAnswer(studentRaw)
 	ref := parseCanonAnswer(std.AnswerLatex)
 	if stu.Value == "" || ref.Value == "" {
+		return false
+	}
+	if ambiguousFill.MatchString(std.AnswerLatex) && std.Kind != "choice" && !strings.Contains(ref.Value, "|or|") {
 		return false
 	}
 	// 1. Explicit LHS geometry segment mismatch (e.g. student wrote "CF/DG = k" when asked for "CE/DG").
@@ -97,6 +114,12 @@ func hasAnswerContradictionOnCorrect(studentRaw string, std *StandardItem) bool 
 	// 3. Multi-root vs single-root mismatch or concrete numeric / choice mismatch.
 	if strings.Contains(ref.Value, "|or|") != strings.Contains(stu.Value, "|or|") {
 		return true
+	}
+	if strings.Contains(ref.Value, "|or|") && strings.Contains(stu.Value, "|or|") {
+		if allMultiRootBranchesSimpleNumbers(stu.Value) && allMultiRootBranchesSimpleNumbers(ref.Value) &&
+			!multiRootSetsEqual(stu.Value, ref.Value) {
+			return true
+		}
 	}
 	if nf, ok1 := parseSimpleNumber(stu.Value); ok1 {
 		if sf, ok2 := parseSimpleNumber(ref.Value); ok2 && math.Abs(nf-sf) > 1e-6 {

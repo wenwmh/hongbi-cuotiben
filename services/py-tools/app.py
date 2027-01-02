@@ -11,7 +11,6 @@ from threading import Lock
 from tempfile import NamedTemporaryFile, TemporaryFile
 from typing import Any, Literal
 import xml.parsers.expat as expat
-import zipfile
 
 import anyio.to_thread
 from fastapi import FastAPI, HTTPException, Request

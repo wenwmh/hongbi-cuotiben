@@ -2,10 +2,20 @@ package agent
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
+
+var reRelationalClauseSplitter = regexp.MustCompile(`(?:[，,]|\\quad\s*(?:且|并)\s*|\\qquad\s*(?:且|并)\s*|\s*(?:且|并)\s*)`)
+
+func hasRelationalProofSymbol(c string) bool {
+	return strings.Contains(c, "\\cong") || strings.Contains(c, "≌") || strings.Contains(c, "≅") ||
+		strings.Contains(c, "\\sim") || strings.Contains(c, "∽") ||
+		strings.Contains(c, "\\parallel") || strings.Contains(c, "//") ||
+		strings.Contains(c, "\\perp") || strings.Contains(c, "⊥")
+}
 
 // SplitMathAnswerSegments splits composite multi-part answers like "(1) 见解析；(2) \frac{CE}{DG} = k"
 // into cleaned per-part conclusion strings while filtering empty/proof-only placeholders.
@@ -58,9 +68,8 @@ func (s *MathWitnessSession) FindFalsified(targetExpr string, eq func(a, b strin
 	return s.FindFalsifiedForQuestion("", targetExpr, eq)
 }
 
-// FindFalsifiedForQuestion checks candidate falsification strictly scoped to questionNo.
-// When questionNo is non-empty and has its own scoped state, only that question's falsified set is checked.
-// When questionNo has no scoped entry, the unscoped pool is consulted ONLY if no scoped calls exist in the session.
+// FindFalsifiedForQuestion checks candidate falsification scoped to questionNo, its sub-question/parent keys,
+// and any unattributed unscoped counterexamples (unless explicitly verified under questionNo).
 func (s *MathWitnessSession) FindFalsifiedForQuestion(questionNo, targetExpr string, eq func(a, b string) bool) (string, string, bool) {
 	if s == nil {
 		return "", "", false
@@ -71,20 +80,42 @@ func (s *MathWitnessSession) FindFalsifiedForQuestion(questionNo, targetExpr str
 	}
 	normQ := qno.CanonicalSlotNo(questionNo)
 	s.mu.Lock()
-	var snap map[string]string
-	var srcMap map[string]string
+	snap := make(map[string]string)
+	scopedVerified := make(map[string]bool)
+	mergeScoped := func(qs *questionWitnessState) {
+		if qs == nil {
+			return
+		}
+		for k, ok := range qs.verified {
+			if ok {
+				scopedVerified[k] = true
+			}
+		}
+		for k, v := range qs.falsified {
+			snap[k] = v
+		}
+	}
 	if normQ != "" {
-		if qs := s.byQuestion[normQ]; qs != nil {
-			srcMap = qs.falsified
-		} else if len(s.byQuestion) == 0 {
-			srcMap = s.falsified
+		mergeScoped(s.byQuestion[normQ])
+		for k, qs := range s.byQuestion {
+			if isSubQuestionWitnessKey(k, normQ) {
+				mergeScoped(qs)
+			}
+		}
+		if pKey := parentWitnessKey(normQ); pKey != "" {
+			mergeScoped(s.byQuestion[pKey])
+		}
+		// Unattributed counterexamples (question_no=="") remain active even after other questions add scoped calls,
+		// unless this specific question explicitly verified that candidate expression.
+		for k, v := range s.falsified {
+			if !scopedVerified[k] {
+				if _, exists := snap[k]; !exists {
+					snap[k] = v
+				}
+			}
 		}
 	} else {
-		srcMap = s.falsified
-	}
-	if len(srcMap) > 0 {
-		snap = make(map[string]string, len(srcMap))
-		for k, v := range srcMap {
+		for k, v := range s.falsified {
 			snap[k] = v
 		}
 	}
@@ -129,16 +160,35 @@ func (s *MathWitnessSession) IsAnswerVerifiedForQuestion(questionNo, targetExpr 
 	)
 	if normQ != "" {
 		propFalsif = s.isQuestionPropFalsifiedLocked(normQ)
-		if qs := s.byQuestion[normQ]; qs != nil {
-			hasReceipt = qs.hasValidReceipt
-			verifiedSnap = make([]string, 0, len(qs.verified))
+		verSet := make(map[string]bool)
+		mergeVer := func(qs *questionWitnessState) {
+			if qs == nil {
+				return
+			}
+			if qs.hasValidReceipt {
+				hasReceipt = true
+			}
 			for k, ok := range qs.verified {
 				if ok {
-					verifiedSnap = append(verifiedSnap, k)
+					verSet[k] = true
 				}
 			}
-			proofOK = qs.hasProofReceipt && qs.verifiedPropositions > 0
-		} else if len(s.byQuestion) == 0 {
+			if qs.hasProofReceipt && qs.verifiedPropositions > 0 {
+				proofOK = true
+			}
+		}
+		mergeVer(s.byQuestion[normQ])
+		for k, qs := range s.byQuestion {
+			if isSubQuestionWitnessKey(k, normQ) {
+				mergeVer(qs)
+			}
+		}
+		if len(verSet) > 0 {
+			verifiedSnap = make([]string, 0, len(verSet))
+			for k := range verSet {
+				verifiedSnap = append(verifiedSnap, k)
+			}
+		} else if !hasReceipt && len(s.byQuestion) == 0 {
 			hasReceipt = s.unscopedValidReceipt
 			verifiedSnap = make([]string, 0, len(s.verified))
 			for k, ok := range s.verified {
@@ -171,7 +221,8 @@ func (s *MathWitnessSession) IsAnswerVerifiedForQuestion(questionNo, targetExpr 
 	rawParts := reSubPartSplitter.Split(trimmed, -1)
 	var valueSegs []string
 	hasRelationalProofSeg := false
-	collectSeg := func(raw string) {
+	var collectSeg func(raw string)
+	collectSeg = func(raw string) {
 		c := strings.TrimSpace(raw)
 		for {
 			next := strings.TrimSpace(reLeadingSubLabel.ReplaceAllString(c, ""))
@@ -185,8 +236,15 @@ func (s *MathWitnessSession) IsAnswerVerifiedForQuestion(questionNo, targetExpr 
 			hasRelationalProofSeg = true
 			return
 		}
-		if strings.Contains(c, "\\cong") || strings.Contains(c, "≌") || strings.Contains(c, "≅") ||
-			strings.Contains(c, "\\sim") || strings.Contains(c, "∽") || strings.Contains(c, "\\parallel") || strings.Contains(c, "//") || strings.Contains(c, "\\perp") || strings.Contains(c, "⊥") {
+		if hasRelationalProofSymbol(c) {
+			if subClauses := reRelationalClauseSplitter.Split(c, -1); len(subClauses) > 1 {
+				for _, sc := range subClauses {
+					if strings.TrimSpace(sc) != "" {
+						collectSeg(sc)
+					}
+				}
+				return
+			}
 			hasRelationalProofSeg = true
 			return
 		}

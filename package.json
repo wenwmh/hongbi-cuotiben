@@ -4,7 +4,10 @@
   "private": true,
   "description": "红笔错题本（Hongbi）：AI 整卷阅卷、试卷数字化、班级作业与错题管理平台",
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
     "test:guard": "node scripts/test-guard.mjs",
+    "verify:fast": "bash scripts/shift-left.sh --fast",
+    "verify:shift-left": "bash scripts/shift-left.sh --full",
     "build": "tsc -b && pnpm build:web",
     "build:web": "pnpm --filter @hongbi/schema build && pnpm --filter @hongbi/web build",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json && pnpm --filter @hongbi/web typecheck",

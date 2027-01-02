@@ -34,7 +34,6 @@ func TestMathWitnessQuestionScopedPropositionsAndReceipts(t *testing.T) {
 		var req mathWitnessWireRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		lastReqQNo = req.QuestionNo
-		allPropsOK := true
 		switch mode {
 		case "proof_ok":
 			receipt := signTestMathReceipt(signKey, map[string]any{
@@ -62,7 +61,6 @@ func TestMathWitnessQuestionScopedPropositionsAndReceipts(t *testing.T) {
 				"math_gate_receipt":         receipt,
 			})
 		case "query_ok_prop_false":
-			allPropsOK = false
 			// Even if a buggy server emitted a receipt, client claim check MUST reject it!
 			badReceipt := signTestMathReceipt(signKey, map[string]any{
 				"tenant_id":              req.TenantID,
@@ -80,7 +78,7 @@ func TestMathWitnessQuestionScopedPropositionsAndReceipts(t *testing.T) {
 				"landlock":                  "enforced_zero_fs",
 				"invariants_passed":         true,
 				"all_queries_verified":      true,
-				"all_propositions_verified": allPropsOK,
+				"all_propositions_verified": false,
 				"verified_propositions":     []string{},
 				"falsified_propositions":    req.Propositions,
 				"question_no":               req.QuestionNo,

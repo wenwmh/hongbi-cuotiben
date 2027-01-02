@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/mistakes/sqlcgen"
 )
@@ -193,8 +194,9 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 
 		conflict := histQID != "" && m.QuestionID != nil && *m.QuestionID != "" && histQID != *m.QuestionID
 		lostIdentity := (m.QuestionID == nil || *m.QuestionID == "") && slot != nil && matchedSlot == nil
-		unverifiedAI := (matchedSlot != nil && isUnverifiedAIQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource)) ||
-			(authPool != nil && isUnverifiedAIQuestion(authPool.PoolStatus, authPool.AnswerSource))
+		unverifiedAI := (matchedSlot != nil && (isUnverifiedAIQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource) || hasUnresolvedAnalysisWarning(matchedSlot.AnalysisLatex, matchedSlot.Parts))) ||
+			(authPool != nil && (isUnverifiedAIQuestion(authPool.PoolStatus, authPool.AnswerSource) || hasUnresolvedAnalysisWarning(authPool.AnalysisLatex, authPool.Parts))) ||
+			hasUnresolvedAnalysisWarning(analysisLatex, nil)
 		if conflict || lostIdentity {
 			if histQID != "" {
 				hCopy := histQID
@@ -204,7 +206,7 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 				idCopy := matchedSlot.ID
 				effPQID = &idCopy
 				stemLatex = matchedSlot.StemLatex
-				if isUnverifiedAIQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource) {
+				if isUnverifiedAIQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource) || hasUnresolvedAnalysisWarning(matchedSlot.AnalysisLatex, matchedSlot.Parts) {
 					analysisLatex = ""
 				} else {
 					analysisLatex = matchedSlot.AnalysisLatex
@@ -215,7 +217,7 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 				effPQID = nil
 				if authPool != nil && authPool.ID == histQID {
 					stemLatex = authPool.StemLatex
-					if isUnverifiedAIQuestion(authPool.PoolStatus, authPool.AnswerSource) {
+					if isUnverifiedAIQuestion(authPool.PoolStatus, authPool.AnswerSource) || hasUnresolvedAnalysisWarning(authPool.AnalysisLatex, authPool.Parts) {
 						analysisLatex = ""
 					} else {
 						analysisLatex = authPool.AnalysisLatex
@@ -334,6 +336,28 @@ func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
 	return answerSource == "ai_generated" || answerSource == "ai_unverified"
 }
 
+func hasUnresolvedAnalysisWarning(analysis string, partsRaw []byte) bool {
+	hasWarn := func(s string) bool {
+		return strings.Contains(s, "冲突待核") || strings.Contains(s, "未经数值沙箱验证")
+	}
+	if hasWarn(analysis) {
+		return true
+	}
+	if len(partsRaw) > 2 {
+		var parts []struct {
+			AnalysisLatex string `json:"analysisLatex"`
+		}
+		if json.Unmarshal(partsRaw, &parts) == nil {
+			for _, p := range parts {
+				if hasWarn(p.AnalysisLatex) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func stripPartsAnalysis(raw json.RawMessage) json.RawMessage {
 	arr := nonEmptyJSONArray(raw)
 	if string(arr) == "[]" {
@@ -344,8 +368,15 @@ func stripPartsAnalysis(raw json.RawMessage) json.RawMessage {
 		return json.RawMessage("[]")
 	}
 	emptyStr := json.RawMessage(`""`)
+	emptyArr := json.RawMessage(`[]`)
 	for _, it := range items {
 		it["analysisLatex"] = emptyStr
+		if _, hasAns := it["answerLatex"]; hasAns {
+			it["answerLatex"] = emptyStr
+		}
+		if _, hasRub := it["rubric"]; hasRub {
+			it["rubric"] = emptyArr
+		}
 	}
 	return mustJSON(items)
 }

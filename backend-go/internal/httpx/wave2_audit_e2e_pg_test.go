@@ -184,10 +184,10 @@ func TestWave2_CrossModuleReadExportIsolation_StudentBudgetAntiOracle_AndAnomaly
 	}
 
 	for name, body := range map[string]string{
-		"GET /student/mistakes":              stuMistakesRec.Body.String(),
-		"GET /classes/:id/students/:id":      clsMistakesRec.Body.String(),
-		"GET /student/assignments/:id":       stuAsgnRec.Body.String(),
-		"POST /student/mistakes/search-img":  imgSearchRec.Body.String(),
+		"GET /student/mistakes":             stuMistakesRec.Body.String(),
+		"GET /classes/:id/students/:id":     clsMistakesRec.Body.String(),
+		"GET /student/assignments/:id":      stuAsgnRec.Body.String(),
+		"POST /student/mistakes/search-img": imgSearchRec.Body.String(),
 	} {
 		for _, forbidden := range []string{"LEAK_CANDIDATE_AI_ANALYSIS_01", "LEAK_DRAFT_STD_ANALYSIS_01"} {
 			if strings.Contains(body, forbidden) {

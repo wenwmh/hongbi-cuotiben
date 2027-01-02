@@ -113,6 +113,14 @@
       "ref": "Carbon Scheduled Audit 2027-01-01-1210 (P0-1..P0-3, P1-1..P1-2, P2-1) & Quarterly Redo / Reading-Diff UX",
       "repro": "试卷校对台确认答案未晋升 verified 致默认题库为空而题库入库未拦冲突告警；复合题 parts 与 candidate+none 解答题在学生/班级/导出读侧泄漏未审校 AI 解析；多模块重号在双引擎 Word 导卷、组卷改号及 reconcileOnPages 复合大题折叠中串改或关闭折叠；已发布/已发还答卷重批、校准、撤回发布、删卷漏同步学生错题；纯几何证明题 propositions 无回执死锁、同窗跨题洗白与证伪照发回执，求根公式分式 ± 非整数有理根失配；学生 showAnswers=false 漏掩判断/短填空套题与单字符泄题且借用教师私有模型记错账单；错题二刷缺作业+出门考合筛与出门测识别。",
       "expected": "校对台确认合规答案自动晋升 verified 且题库入库硬拦配图/冲突缺口；全读/导出链路剥离未审校复合题 parts 解析并回填存量 candidate+none 题源；多模块重号在导卷、组卷、校准、补录及复合题折叠全主干保序无冲突；重批/校准/撤回发布/删卷按锁序实时同步或回滚学生错题；纯几何证明签发题号绑定回执、证伪命题锁死阻断且求根有理分式约分等价；showAnswers=false 掩码判断/短填空与单字符泄题并将教师私有渠道消耗记入教师账单；双端支持季度作业+出门考合筛、出门测识别与复核读数分歧高亮。"
+    },
+    {
+      "id": "HB-INV-SHIFTLEFT-CONTRACTS",
+      "kind": "invariant",
+      "origin": "core_contract",
+      "ref": "scripts/shift-left.sh, backend-go/internal/grader/shift_left_invariants_test.go, backend-go/internal/httpx/shift_left_matrix_pg_test.go",
+      "repro": "推送前本地门禁与跨端契约矩阵执行：模拟盲审一致试图洗白初审/确定性闸门 needs_review，读取/导出未审校 AI 题与冲突/未验算标签题，或对已发布离线批次/已发还在线答卷/已批改正式卷发起变异写请求。",
+      "expected": "所有确定性安全闸门在盲审一致下保持 needs_review 且保留初审提问与候选；所有师生读取与导出入口对未审 AI 及冲突/未验算内容零泄漏；所有终态变异请求一律返回 409 且前端默认创建载荷省略空模板覆盖。"
     }
   ]
 }
